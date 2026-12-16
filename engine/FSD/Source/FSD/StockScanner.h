@@ -32,6 +32,9 @@ public:
     UPROPERTY(BlueprintReadWrite)
     bool bVisibleAtBeginPlay;
 
+    UPROPERTY(BlueprintReadWrite)
+    bool bUseFogOfWar;
+
     UPROPERTY(BlueprintReadOnly)
     bool bVisibleOnScanner;
 

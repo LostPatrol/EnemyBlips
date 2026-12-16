@@ -28,7 +28,8 @@ void CacheSymbol(UEdGraph* G, FPin Exec, FPin Class, const FPalette& P)
                  TEXT("WalkingPlagueheart"),TEXT("HydraWeed_Core"),TEXT("InfectedMule")});
     Rule(P.Infector,{TEXT("/ShootingPlant/ENE_ShootingPlant.ENE_ShootingPlant_C"),
                      TEXT("/BarrageInfector/ENE_BarrageInfector.ENE_BarrageInfector_C")});
-    Rule(P.Fixed,{TEXT("CaveLeech"),TEXT("ShootingPlant"),TEXT("BarrageInfector"),TEXT("Spitball"),
+    Rule(P.Ceiling,{TEXT("CaveLeech")});
+    Rule(P.Fixed,{TEXT("ShootingPlant"),TEXT("BarrageInfector"),TEXT("Spitball"),
                   TEXT("StabberVine"),TEXT("TentaclePlant"),TEXT("TentacleNode"),TEXT("PitJaw"),
                   TEXT("Turret"),TEXT("SniperTower"),TEXT("SpiderSpawner"),TEXT("BreedingNexus"),
                   TEXT("HydraWeed"),TEXT("TerminatorTentacle"),TEXT("Repulsion"),TEXT("InsectSwarm_Spawner")});
@@ -61,7 +62,23 @@ void Style(UEdGraph* G, FPin Exec, FPin Blip, FPin Index, FPin Target, const FPa
     auto* Resolved = Store(G,Resolve->GetThenPinGivenIndex(1),TEXT("Drawing"),At(G,TEXT("Symbols"),Id));
     auto* Icon = Read(G,TEXT("Drawing"));
     auto* Current = Read(G,TEXT("StaticMesh"),UStaticMeshComponent::StaticClass(),Blip);
-    auto* Same = Branch(G,Resolved,Math(G,TEXT("EqualEqual_ObjectObject"),Current,Icon));
+    // Re-evaluate orientation on every reassignment, including identical meshes.
+    auto* Apply = Sequence(G,Resolved);
+    auto IsMesh = [&](UStaticMesh* Mesh) {
+        auto* Test = Call(G,UKismetMathLibrary::StaticClass(),TEXT("EqualEqual_ObjectObject"));
+        Wire(Icon,Test,TEXT("A"));
+        Pin(Test,TEXT("B"))->DefaultObject = Mesh;
+        return Out(Test);
+    };
+    auto* Ground = Math(G,TEXT("BooleanOR"),IsMesh(P.Fixed),IsMesh(P.Infector));
+    auto* SurfaceAxis = Call(G,UKismetMathLibrary::StaticClass(),TEXT("MakeRotFromZ"));
+    Wire(Out(Call(G,AActor::StaticClass(),TEXT("GetActorUpVector"),nullptr,Target)),SurfaceAxis,TEXT("Z"));
+    auto* Rotation = Call(G,UKismetMathLibrary::StaticClass(),TEXT("SelectRotator"));
+    Wire(Out(SurfaceAxis),Rotation,TEXT("A"));
+    Wire(Ground,Rotation,TEXT("bPickA"));
+    auto* Orient = Call(G,USceneComponent::StaticClass(),TEXT("K2_SetWorldRotation"),Apply->GetThenPinGivenIndex(0),Blip);
+    Wire(Out(Rotation),Orient,TEXT("NewRotation"));
+    auto* Same = Branch(G,Apply->GetThenPinGivenIndex(1),Math(G,TEXT("EqualEqual_ObjectObject"),Current,Icon));
     auto* Change = Call(G,UStaticMeshComponent::StaticClass(),TEXT("SetStaticMesh"),Else(Same),Blip);
     Wire(Icon,Change,TEXT("NewMesh"));
     auto* Reset = Call(G,USceneComponent::StaticClass(),TEXT("SetWorldScale3D"),Then(Change),Blip);
