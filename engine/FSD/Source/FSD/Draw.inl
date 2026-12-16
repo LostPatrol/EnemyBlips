@@ -69,7 +69,7 @@ UK2Node_ExecutionSequence* Sequence(UEdGraph* G, FPin Exec)
 }
 
 // Filter a snapshot in slices. Only publish complete lists to the position loop.
-void Collect(UEdGraph* G, FPin Exec, FPin Clock)
+void Collect(UEdGraph* G, FPin Exec, FPin Clock, const FPalette& Palette)
 {
     auto* Seq = Sequence(G,Exec);
     auto* Offset = Read(G,TEXT("Offset"));
@@ -90,9 +90,9 @@ void Collect(UEdGraph* G, FPin Exec, FPin Clock)
     auto* Pawn = Cast(G,At(G,TEXT("Candidates"),Pin(Loop,TEXT("Index"))),AFSDPawn::StaticClass());
     auto* Exists = Branch(G,Pin(Loop,TEXT("LoopBody")),Valid(G,Pawn));
     auto* Attitude = Out(Call(G,AFSDPawn::StaticClass(),TEXT("GetAttitude"),nullptr,Pawn));
-    auto* Hostile = Branch(G,Then(Exists),Math(G,TEXT("EqualEqual_ByteByte"),Attitude,nullptr,TEXT("2")));
+    auto* Accepted = Eligible(G,Then(Exists),Pawn,Attitude,Palette);
     auto* Health = Out(Call(G,AFSDPawn::StaticClass(),TEXT("GetHealthComponent"),nullptr,Pawn));
-    auto* HasHealth = Branch(G,Then(Hostile),Valid(G,Health));
+    auto* HasHealth = Branch(G,Accepted,Valid(G,Health));
     auto* Alive = Branch(G,Then(HasHealth),Out(Call(G,UHealthComponentBase::StaticClass(),TEXT("IsAlive"),nullptr,Health)));
     ArrayCall(G,TEXT("Array_Add"),TEXT("Pending"),Then(Alive),Pawn);
     auto* Done = Branch(G,Pin(Loop,TEXT("Completed")),Math(G,TEXT("GreaterEqual_IntInt"),End,Count));
@@ -148,7 +148,15 @@ void Refresh(UEdGraph* G, const FPalette& Palette)
     auto* Open = MapOpen(G,Store(G,Then(Fresh),TEXT("LastRefresh"),Clock));
     Standby(G,Else(Open),Palette.Normal);
     auto* Seq = Sequence(G,Then(Open));
-    Collect(G,Seq->GetThenPinGivenIndex(0),Clock);
+    auto* Input = Sequence(G,Seq->GetThenPinGivenIndex(0));
+    auto* PC = Out(Call(G,UGameplayStatics::StaticClass(),TEXT("GetPlayerController")));
+    auto* Key = Call(G,APlayerController::StaticClass(),TEXT("IsInputKeyDown"),nullptr,PC);
+    Pin(Key,TEXT("Key"))->DefaultValue = TEXT("L");
+    auto* Toggle = Branch(G,Input->GetThenPinGivenIndex(0),Math(G,TEXT("BooleanAND"),Out(Key),
+        Math(G,TEXT("Not_PreBool"),Read(G,TEXT("LootHeld")))));
+    Store(G,Then(Toggle),TEXT("ShowLoot"),Math(G,TEXT("Not_PreBool"),Read(G,TEXT("ShowLoot"))));
+    auto* Held = Store(G,Input->GetThenPinGivenIndex(1),TEXT("LootHeld"),Out(Key));
+    Collect(G,Held,Clock,Palette);
 
     auto* Count = Length(G,TEXT("Targets"));
     auto* Ready = GrowPool(G,Seq->GetThenPinGivenIndex(1),Count,TEXT("48"),Palette.Normal);

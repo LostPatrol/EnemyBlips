@@ -21,10 +21,16 @@ void CacheSymbol(UEdGraph* G, FPin Exec, FPin Class, const FPalette& P)
             Next = Else(Test);
         }
     };
+    // Null is an explicit exclusion. Never match the Caretaker's patrol bots.
+    Rule(nullptr,{TEXT("/ENE_FacilityCaretaker.ENE_FacilityCaretaker_C")});
+    Rule(P.Loot,{TEXT("/LootBug/ENE_LootBug.ENE_LootBug_C")});
+    Rule(P.Gold,{TEXT("/LootBug/ENE_LootBug_Gold.ENE_LootBug_Gold_C")});
+    Rule(P.Hoarder,{TEXT("/Hoarder/ENE_Spider_Hoarder.ENE_Spider_Hoarder_C")});
+    Rule(P.Prospector,{TEXT("/Prospector/ENE_Prospector.ENE_Prospector_C")});
     Rule(P.TinyAir,{TEXT("Shredder"),TEXT("Scrab"),TEXT("Jelly_Spawn"),TEXT("Jelly_Swarmer"),TEXT("Jellyfish/"),TEXT("Spider_Drone")});
     Rule(P.HeavyAir,{TEXT("JellyBreeder"),TEXT("Jelly_Breeder"),TEXT("PlagueBreeder"),TEXT("NaedocyteBreeder")});
     Rule(P.Large,{TEXT("Boss_HeavySpawn")});
-    Rule(P.Boss,{TEXT("Spider_Tank_Boss"),TEXT("Spider_Boss_"),TEXT("Dreadnought"),TEXT("ENE_Caretaker"),
+    Rule(P.Boss,{TEXT("Spider_Tank_Boss"),TEXT("Spider_Boss_"),TEXT("Dreadnought"),
                  TEXT("WalkingPlagueheart"),TEXT("HydraWeed_Core"),TEXT("InfectedMule")});
     Rule(P.Infector,{TEXT("/ShootingPlant/ENE_ShootingPlant.ENE_ShootingPlant_C"),
                      TEXT("/BarrageInfector/ENE_BarrageInfector.ENE_BarrageInfector_C")});
@@ -35,11 +41,40 @@ void CacheSymbol(UEdGraph* G, FPin Exec, FPin Class, const FPalette& P)
                   TEXT("HydraWeed"),TEXT("TerminatorTentacle"),TEXT("Repulsion"),TEXT("InsectSwarm_Spawner")});
     Rule(P.HeavyAir,{TEXT("Terminator"),TEXT("Nemesis")});
     Rule(P.Air,{TEXT("FlyingBug"),TEXT("Mactera"),TEXT("Bomber"),TEXT("Grabber"),TEXT("PatrolBot"),
-                TEXT("FlyingRock"),TEXT("FlyingSmartRock"),TEXT("Prospector"),TEXT("FlyingDrone"),TEXT("CaveAngel")});
+                TEXT("FlyingRock"),TEXT("FlyingSmartRock"),TEXT("FlyingDrone"),TEXT("CaveAngel")});
     Rule(P.Small,{TEXT("Swarmer"),TEXT("Parasite"),TEXT("Larva"),TEXT("Spiderling"),TEXT("Spider_Spawn"),TEXT("EboniteSmall")});
     Rule(P.Large,{TEXT("Spider_Tank"),TEXT("ShieldTank"),TEXT("ExploderTank"),TEXT("Spider_Charger"),
                   TEXT("Spider_Stalker"),TEXT("Spider_Stinger"),TEXT("Spider_Shooter_Queen"),TEXT("Woodlouse"),TEXT("Shark"),TEXT("Oppressor"),TEXT("Praetorian"),TEXT("BulkDetonator")});
     Add(Next,P.Normal);
+}
+
+// Resolve the icon before filtering so only specific neutral classes are admitted.
+FPin Eligible(UEdGraph* G, FPin Exec, FPin Pawn, FPin Attitude, const FPalette& P)
+{
+    auto* Class = Call(G,UGameplayStatics::StaticClass(),TEXT("GetObjectClass"));
+    Wire(Pawn,Class,TEXT("Object"));
+    auto* Kind = ArrayCall(G,TEXT("Array_AddUnique"),TEXT("Kinds"),Exec,Out(Class));
+    auto* Resolve = Sequence(G,Then(Kind));
+    auto* New = Branch(G,Resolve->GetThenPinGivenIndex(0),Math(G,TEXT("GreaterEqual_IntInt"),Out(Kind),Length(G,TEXT("Symbols"))));
+    CacheSymbol(G,Then(New),Out(Class),P);
+    auto* Id = Out(ArrayCall(G,TEXT("Array_Find"),TEXT("Kinds"),nullptr,Out(Class)));
+    auto* Ready = Store(G,Resolve->GetThenPinGivenIndex(1),TEXT("Drawing"),At(G,TEXT("Symbols"),Id));
+    auto* Icon = Read(G,TEXT("Drawing"));
+    auto* Included = Branch(G,Ready,Valid(G,Icon));
+    auto Matches = [&](UStaticMesh* Mesh) {
+        auto* Test = Call(G,UKismetMathLibrary::StaticClass(),TEXT("EqualEqual_ObjectObject"));
+        Wire(Icon,Test,TEXT("A"));
+        Pin(Test,TEXT("B"))->DefaultObject = Mesh;
+        return Out(Test);
+    };
+    auto* IsLoot = Matches(P.Loot);
+    auto* Allowed = Math(G,TEXT("BooleanOR"),Matches(P.Gold),Matches(P.Prospector));
+    auto* Hostile = Math(G,TEXT("EqualEqual_ByteByte"),Attitude,nullptr,TEXT("2"));
+    auto* Neutral = Math(G,TEXT("EqualEqual_ByteByte"),Attitude,nullptr,TEXT("1"));
+    auto* Special = Math(G,TEXT("BooleanOR"),Allowed,IsLoot);
+    auto* Show = Math(G,TEXT("BooleanOR"),Hostile,Math(G,TEXT("BooleanAND"),Neutral,Special));
+    auto* Enabled = Math(G,TEXT("BooleanOR"),Read(G,TEXT("ShowLoot")),Math(G,TEXT("Not_PreBool"),IsLoot));
+    return Then(Branch(G,Then(Included),Math(G,TEXT("BooleanAND"),Show,Enabled)));
 }
 
 // Keep the pulse in world scale. Reset recycled boss slots before reusing them.
@@ -54,12 +89,8 @@ void Style(UEdGraph* G, FPin Exec, FPin Blip, FPin Index, FPin Target, const FPa
     Wire(Target,Bind,TEXT("Item"));
     auto* Class = Call(G,UGameplayStatics::StaticClass(),TEXT("GetObjectClass"));
     Wire(Target,Class,TEXT("Object"));
-    auto* Kind = ArrayCall(G,TEXT("Array_AddUnique"),TEXT("Kinds"),Then(Bind),Out(Class));
-    auto* Resolve = Sequence(G,Then(Kind));
-    auto* New = Branch(G,Resolve->GetThenPinGivenIndex(0),Math(G,TEXT("GreaterEqual_IntInt"),Out(Kind),Length(G,TEXT("Symbols"))));
-    CacheSymbol(G,Then(New),Out(Class),P);
     auto* Id = Out(ArrayCall(G,TEXT("Array_Find"),TEXT("Kinds"),nullptr,Out(Class)));
-    auto* Resolved = Store(G,Resolve->GetThenPinGivenIndex(1),TEXT("Drawing"),At(G,TEXT("Symbols"),Id));
+    auto* Resolved = Store(G,Then(Bind),TEXT("Drawing"),At(G,TEXT("Symbols"),Id));
     auto* Icon = Read(G,TEXT("Drawing"));
     auto* Current = Read(G,TEXT("StaticMesh"),UStaticMeshComponent::StaticClass(),Blip);
     // Re-evaluate orientation on every reassignment, including identical meshes.
@@ -86,7 +117,10 @@ void Style(UEdGraph* G, FPin Exec, FPin Blip, FPin Index, FPin Target, const FPa
     auto* IsBoss = Call(G,UKismetMathLibrary::StaticClass(),TEXT("EqualEqual_ObjectObject"));
     Wire(Current,IsBoss,TEXT("A"));
     Pin(IsBoss,TEXT("B"))->DefaultObject = P.Boss;
-    auto* Pulse = Branch(G,Seq->GetThenPinGivenIndex(1),Out(IsBoss));
+    auto* IsHoarder = Call(G,UKismetMathLibrary::StaticClass(),TEXT("EqualEqual_ObjectObject"));
+    Wire(Current,IsHoarder,TEXT("A"));
+    Pin(IsHoarder,TEXT("B"))->DefaultObject = P.Hoarder;
+    auto* Pulse = Branch(G,Seq->GetThenPinGivenIndex(1),Math(G,TEXT("BooleanOR"),Out(IsBoss),Out(IsHoarder)));
     auto* Clock = Out(Call(G,UGameplayStatics::StaticClass(),TEXT("GetTimeSeconds")));
     auto* Sin = Call(G,UKismetMathLibrary::StaticClass(),TEXT("Sin"));
     Wire(Math(G,TEXT("Multiply_FloatFloat"),Clock,nullptr,TEXT("5.235988")),Sin,TEXT("A"));

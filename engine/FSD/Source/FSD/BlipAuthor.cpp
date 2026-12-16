@@ -5,6 +5,7 @@
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "StockScanner.h"
@@ -285,7 +286,7 @@ void AddBlip(UEdGraph* G, FPin Exec, UStaticMesh* Mesh)
 
 struct FPalette
 {
-    UStaticMesh *Normal, *Small, *Large, *Boss, *Fixed, *Air, *TinyAir, *HeavyAir, *Infector, *Ceiling;
+    UStaticMesh *Normal, *Small, *Large, *Boss, *Fixed, *Air, *TinyAir, *HeavyAir, *Infector, *Ceiling, *Loot, *Gold, *Hoarder, *Prospector;
 };
 
 #include "Draw.inl"
@@ -302,7 +303,10 @@ int32 UBlipAuthorCommandlet::Main(const FString&)
     auto* LargeRed = MakeMaterial(TEXT("M_LargeRed"),Crimson);
     auto* LargeOrange = MakeMaterial(TEXT("M_LargeOrange"),Amber,EContact::Facet);
     auto* Boss = MakeMaterial(TEXT("M_Boss"),Crimson,EContact::Boss);
-    for (auto* M : {Red,Orange,TinyRed,TinyOrange,Purple,LargeRed,LargeOrange,Boss})
+    const FLinearColor Yellow(1.f,.84f,.012f);
+    auto* Treasure = MakeMaterial(TEXT("M_Treasure"),Yellow,EContact::Regular);
+    auto* Survey = MakeMaterial(TEXT("M_Survey"),Yellow,EContact::Facet);
+    for (auto* M : {Treasure,Survey,Red,Orange,TinyRed,TinyOrange,Purple,LargeRed,LargeOrange,Boss})
         if (!Save(M)) return 1;
     FPalette Palette {
         MakeMesh(TEXT("SM_Blip"),Red,42.f), MakeMesh(TEXT("SM_Small"),TinyRed,26.f),
@@ -310,10 +314,14 @@ int32 UBlipAuthorCommandlet::Main(const FString&)
         MakeMesh(TEXT("SM_Fixed"),Purple,56.f,EShape::Pyramid), MakeMesh(TEXT("SM_Air"),Orange,42.f,EShape::Diamond),
         MakeMesh(TEXT("SM_TinyAir"),TinyOrange,26.f,EShape::Diamond), MakeMesh(TEXT("SM_HeavyAir"),LargeOrange,68.f,EShape::Diamond),
         MakeMesh(TEXT("SM_Infector"),Purple,68.f,EShape::Pyramid),
-        MakeMesh(TEXT("SM_Ceiling"),Purple,56.f,EShape::Inverted)
+        MakeMesh(TEXT("SM_Ceiling"),Purple,56.f,EShape::Inverted),
+        MakeMesh(TEXT("SM_Loot"),Treasure,26.f), MakeMesh(TEXT("SM_Gold"),Treasure,57.f),
+        MakeMesh(TEXT("SM_Hoarder"),Treasure,63.f),
+        MakeMesh(TEXT("SM_Prospector"),Survey,56.f,EShape::Diamond)
     };
     for (auto* Mesh : {Palette.Normal,Palette.Small,Palette.Large,Palette.Boss,
-                       Palette.Fixed,Palette.Air,Palette.TinyAir,Palette.HeavyAir,Palette.Infector,Palette.Ceiling})
+                       Palette.Fixed,Palette.Air,Palette.TinyAir,Palette.HeavyAir,Palette.Infector,Palette.Ceiling,
+                       Palette.Loot,Palette.Gold,Palette.Hoarder,Palette.Prospector})
         if (!Mesh || !Save(Mesh)) return 1;
 
     auto* BP = Blueprint(TEXT("InitCave"));
@@ -325,6 +333,8 @@ int32 UBlipAuthorCommandlet::Main(const FString&)
     Field(BP, TEXT("Candidates"), K::PC_Object, AActor::StaticClass(), true);
     Field(BP, TEXT("Pending"), K::PC_Object, AFSDPawn::StaticClass(), true);
     Field(BP, TEXT("Bound"), K::PC_Object, AFSDPawn::StaticClass(), true);
+    Field(BP, TEXT("ShowLoot"), K::PC_Boolean);
+    Field(BP, TEXT("LootHeld"), K::PC_Boolean);
     Field(BP, TEXT("Offset"), K::PC_Int);
     Field(BP, TEXT("LastRefresh"), K::PC_Float);
     Field(BP, TEXT("Drawing"), K::PC_Object, UStaticMesh::StaticClass());
