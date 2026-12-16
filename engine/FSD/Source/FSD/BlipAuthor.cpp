@@ -32,6 +32,11 @@
 
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialExpressionCameraVectorWS.h"
+#include "Kismet/KismetMaterialLibrary.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialExpressionCollectionParameter.h"
+#include "Materials/MaterialExpressionComponentMask.h"
+#include "Materials/MaterialExpressionTime.h"
 #include "Misc/PackageName.h"
 #include "Modules/ModuleManager.h"
 #include "StaticMeshAttributes.h"
@@ -57,8 +62,11 @@ bool Save(UObject* Asset)
     return UPackage::SavePackage(Package, Asset, RF_Public | RF_Standalone, *Path, GError);
 }
 
+UMaterialParameterCollection* Observer;
+enum class EContact { Tiny, Regular, Large, Boss };
+
 // Match the scanner's BaseColor capture.
-UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, bool Shaded = false)
+UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, EContact Style = EContact::Large)
 {
     auto* Material = NewObject<UMaterial>(MakePackage(Name), Name, RF_Public | RF_Standalone);
     Material->TwoSided = true;
@@ -67,12 +75,13 @@ UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, bool Shaded = fals
     Material->SetShadingModel(MSM_DefaultLit);
     Color->Constant = Tint;
     Material->BaseColor.Expression = Color;
-    if (Shaded) {
+    Material->BlendMode = BLEND_Masked;
+    {
         // Scanner capture ignores lighting. Shade the sphere in BaseColor using
         // its radial normal so the rim follows the camera even as a boss pulses.
         auto* Shade = NewObject<UMaterialExpressionCustom>(Material);
         Material->Expressions.Add(Shade);
-        Shade->OutputType = CMOT_Float3;
+        Shade->OutputType = CMOT_Float4;
         Shade->Inputs.Reset();
         auto Input = [&](const TCHAR* Label, UMaterialExpression* Expression) {
             Material->Expressions.AddUnique(Expression);
@@ -84,19 +93,64 @@ UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, bool Shaded = fals
         Input(TEXT("SurfaceWS"), NewObject<UMaterialExpressionWorldPosition>(Material));
         Input(TEXT("CenterWS"), NewObject<UMaterialExpression>(Material, FindObjectChecked<UClass>(nullptr, TEXT("/Script/Engine.MaterialExpressionObjectPositionWS"))));
         Input(TEXT("ToEye"), NewObject<UMaterialExpressionCameraVectorWS>(Material));
-        Shade->Code = TEXT(
-            "float3 n = normalize(SurfaceWS - CenterWS);\n"
-            "float rim = 1.0 - saturate(dot(n, ToEye));\n"
-            "float top = saturate(n.z * 0.5 + 0.5);\n"
-            "float3 body = TintRGB * (0.22 + 0.54 * top * top + 1.1 * rim);\n"
-            "return saturate(body + (0.32 * rim * rim + 0.16 * top * top * top));");
+        auto* Player = NewObject<UMaterialExpressionCollectionParameter>(Material,
+            FindObjectChecked<UClass>(nullptr,TEXT("/Script/Engine.MaterialExpressionCollectionParameter")));
+        Player->Collection = Observer;
+        Player->ParameterName = TEXT("ObserverPosition");
+        Player->ParameterId = Observer->GetParameterId(Player->ParameterName);
+        Input(TEXT("PlayerWS"),Player);
+
+        // Cut only the foreground fragments projected on the player's footprint.
+        // The cross product gives the distance from the eye ray in world units.
+        Shade->Code = TEXT(R"(
+            float3 towardPlayer = PlayerWS.xyz - SurfaceWS;
+            float3 offset = cross(towardPlayer, ToEye);
+            float mask = (dot(towardPlayer, ToEye) < 40 && dot(offset,offset) < 30625) ? 0 : 1;
+            float3 delta = SurfaceWS - CenterWS;
+        )");
+        if (Style == EContact::Boss) {
+            Input(TEXT("Seconds"), NewObject<UMaterialExpressionTime>(Material));
+            // A second shell in the same draw supplies the camera-facing ring.
+            // Fade its red intensity because the capture reads opaque BaseColor.
+            Shade->Code += TEXT(R"(
+                if (dot(delta,delta) > 19600) {
+                    float t = frac(Seconds / 1.8);
+                    float d = length(cross(delta,ToEye));
+                    float ringDistance = abs(d - lerp(110,228,t));
+                    float fade = 1 - smoothstep(0.34,1,t);
+                    return float4(float3(1,0.007,0.002) * fade,
+                        mask * step(ringDistance, 8.5) * step(0.025,fade));
+                }
+            )");
+        }
+        if (Style == EContact::Tiny) {
+            Shade->Code += TEXT("return float4(TintRGB,mask);");
+        } else {
+            Shade->Code += TEXT(R"(
+                float3 n = normalize(delta);
+                float rim = 1 - saturate(dot(n,ToEye));
+                float top = saturate(0.5 + n.z * 0.5);
+                float height = clamp((CenterWS.z - PlayerWS.z) / 1400, -1, 1);
+                float3 rgb = TintRGB * (0.29 + 0.54 * top * top + 1.05 * rim);
+                rgb += (0.14 * rim * rim + 0.075 * top * top * top);
+            )");
+            if (Style == EContact::Regular)
+                Shade->Code += TEXT("rgb = lerp(TintRGB,rgb,0.38);");
+            Shade->Code += TEXT("return float4(saturate(rgb*(1+0.14*height)),mask);");
+        }
+        auto* Alpha = NewObject<UMaterialExpressionComponentMask>(Material);
+        Alpha->Input.Connect(0,Shade);
+        Alpha->R = Alpha->G = Alpha->B = false;
+        Alpha->A = true;
+        Material->Expressions.Add(Alpha);
+        Material->OpacityMask.Expression = Alpha;
         Material->BaseColor.Expression = Shade;
     }
     Material->PostEditChange();
     return Material;
 }
 
-UStaticMesh* MakeMesh(const TCHAR* Name, UMaterial* Material, float Radius)
+UStaticMesh* MakeMesh(const TCHAR* Name, UMaterial* Material, float Radius, bool RingShell = false)
 {
     auto* Asset = NewObject<UStaticMesh>(MakePackage(Name), Name, RF_Public | RF_Standalone);
     FMeshDescription Mesh;
@@ -112,42 +166,47 @@ UStaticMesh* MakeMesh(const TCHAR* Name, UMaterial* Material, float Radius)
     const int Sides = Large ? 12 : 8;
     auto Positions = Attr.GetVertexPositions();
     TArray<FVertexID> V;
-    auto Vertex = [&](FVector P) {
-        auto Id = Mesh.CreateVertex();
-        Positions[Id] = P * Radius;
-        V.Add(Id);
-    };
-    Vertex(FVector::UpVector);
-    Vertex(-FVector::UpVector);
-    for (int Ring = 0; Ring < Rings; ++Ring) {
-        float Latitude = PI * (Ring + 1) / (Rings + 1);
-        float R = Large ? FMath::Sin(Latitude) : .8944f;
-        float Z = Large ? FMath::Cos(Latitude) : (Ring ? -.4472f : .4472f);
-        for (int I = 0; I < Sides; ++I) {
-            float Angle = (I + (Ring % 2) * .5f) * 2.f * PI / Sides;
-            Vertex(FVector(R * FMath::Cos(Angle), R * FMath::Sin(Angle), Z));
-        }
-    }
-    auto Face = [&](int A, int B, int C) {
-        const FVertexInstanceID P[] = {Mesh.CreateVertexInstance(V[A]), Mesh.CreateVertexInstance(V[B]), Mesh.CreateVertexInstance(V[C])};
-        Mesh.CreatePolygon(Group, MakeArrayView(P));
-    };
-    for (int I = 0; I < Sides; ++I) {
-        int A = 2 + I, B = 2 + (I + 1) % Sides;
-        Face(0, A, B);
-        for (int Ring = 1; Ring < Rings; ++Ring) {
-            if (Ring % 2) {
-                Face(A, A + Sides, B);
-                Face(B, A + Sides, B + Sides);
-            } else {
-                Face(A, A + Sides, B + Sides);
-                Face(A, B + Sides, B);
+    auto Sphere = [&](float Size) {
+        V.Reset();
+        auto Vertex = [&](FVector P) {
+            auto Id = Mesh.CreateVertex();
+            Positions[Id] = P * Size;
+            V.Add(Id);
+        };
+        Vertex(FVector::UpVector);
+        Vertex(-FVector::UpVector);
+        for (int Ring = 0; Ring < Rings; ++Ring) {
+            float Latitude = PI * (Ring + 1) / (Rings + 1);
+            float R = Large ? FMath::Sin(Latitude) : .8944f;
+            float Z = Large ? FMath::Cos(Latitude) : (Ring ? -.4472f : .4472f);
+            for (int I = 0; I < Sides; ++I) {
+                float Angle = (I + (Ring % 2) * .5f) * 2.f * PI / Sides;
+                Vertex(FVector(R * FMath::Cos(Angle), R * FMath::Sin(Angle), Z));
             }
-            A += Sides;
-            B += Sides;
         }
-        Face(1, B, A);
-    }
+        auto Face = [&](int A, int B, int C) {
+            const FVertexInstanceID P[] = {Mesh.CreateVertexInstance(V[A]), Mesh.CreateVertexInstance(V[B]), Mesh.CreateVertexInstance(V[C])};
+            Mesh.CreatePolygon(Group, MakeArrayView(P));
+        };
+        for (int I = 0; I < Sides; ++I) {
+            int A = 2 + I, B = 2 + (I + 1) % Sides;
+            Face(0, A, B);
+            for (int Ring = 1; Ring < Rings; ++Ring) {
+                if (Ring % 2) {
+                    Face(A, A + Sides, B);
+                    Face(B, A + Sides, B + Sides);
+                } else {
+                    Face(A, A + Sides, B + Sides);
+                    Face(A, B + Sides, B);
+                }
+                A += Sides;
+                B += Sides;
+            }
+            Face(1, B, A);
+        }
+    };
+    Sphere(Radius);
+    if (RingShell) Sphere(340.f);
     UStaticMesh::FBuildMeshDescriptionsParams Params;
     Params.bBuildSimpleCollision = false;
     const TArray<const FMeshDescription*> LodMeshes{&Mesh};
@@ -198,7 +257,7 @@ void AddBlip(UEdGraph* G, FPin Exec, UStaticMesh* Mesh)
 
 struct FPalette
 {
-    UStaticMesh *Normal, *Small, *Large, *Boss, *Fixed, *Air, *TinyAir, *HeavyAir;
+    UStaticMesh *Normal, *Small, *Large, *Boss, *Fixed, *Air, *TinyAir, *HeavyAir, *Infector;
 };
 
 #include "Draw.inl"
@@ -206,21 +265,32 @@ struct FPalette
 
 int32 UBlipAuthorCommandlet::Main(const FString&)
 {
-    auto* Red = MakeMaterial(TEXT("M_Red"), FLinearColor(1.f,.005f,.005f));
-    auto* Orange = MakeMaterial(TEXT("M_Orange"), FLinearColor(1.f,.28f,.003f));
-    auto* Purple = MakeMaterial(TEXT("M_Purple"), FLinearColor(.46f,.025f,1.f),true);
-    auto* LargeRed = MakeMaterial(TEXT("M_LargeRed"), FLinearColor(1.f,.005f,.005f),true);
-    auto* LargeOrange = MakeMaterial(TEXT("M_LargeOrange"), FLinearColor(1.f,.28f,.003f),true);
-    if (!Save(LargeRed) || !Save(LargeOrange)) return 1;
-    if (!Save(Red) || !Save(Orange) || !Save(Purple)) return 1;
+    Observer = NewObject<UMaterialParameterCollection>(MakePackage(TEXT("MPC_Observer")),
+        TEXT("MPC_Observer"),RF_Public | RF_Standalone);
+    Observer->StateId = FGuid::NewGuid();
+    Observer->VectorParameters.AddDefaulted_GetRef().ParameterName = TEXT("ObserverPosition");
+    Observer->PostEditChange();
+    if (!Save(Observer)) return 1;
+    FLinearColor Crimson(1.f,.002f,.002f), Amber(1.f,.28f,.003f);
+    auto* Red = MakeMaterial(TEXT("M_Red"),Crimson,EContact::Regular);
+    auto* Orange = MakeMaterial(TEXT("M_Orange"),Amber,EContact::Regular);
+    auto* TinyRed = MakeMaterial(TEXT("M_TinyRed"),Crimson,EContact::Tiny);
+    auto* TinyOrange = MakeMaterial(TEXT("M_TinyOrange"),Amber,EContact::Tiny);
+    auto* Purple = MakeMaterial(TEXT("M_Purple"),FLinearColor(.46f,.025f,1.f));
+    auto* LargeRed = MakeMaterial(TEXT("M_LargeRed"),Crimson);
+    auto* LargeOrange = MakeMaterial(TEXT("M_LargeOrange"),Amber);
+    auto* Boss = MakeMaterial(TEXT("M_Boss"),Crimson,EContact::Boss);
+    for (auto* M : {Red,Orange,TinyRed,TinyOrange,Purple,LargeRed,LargeOrange,Boss})
+        if (!Save(M)) return 1;
     FPalette Palette {
-        MakeMesh(TEXT("SM_Blip"),Red,42.f), MakeMesh(TEXT("SM_Small"),Red,26.f),
-        MakeMesh(TEXT("SM_Large"),LargeRed,57.f), MakeMesh(TEXT("SM_Boss"),LargeRed,86.f),
-        MakeMesh(TEXT("SM_Fixed"),Purple,68.f), MakeMesh(TEXT("SM_Air"),Orange,42.f),
-        MakeMesh(TEXT("SM_TinyAir"),Orange,26.f), MakeMesh(TEXT("SM_HeavyAir"),LargeOrange,68.f)
+        MakeMesh(TEXT("SM_Blip"),Red,42.f), MakeMesh(TEXT("SM_Small"),TinyRed,26.f),
+        MakeMesh(TEXT("SM_Large"),LargeRed,57.f), MakeMesh(TEXT("SM_Boss"),Boss,86.f,true),
+        MakeMesh(TEXT("SM_Fixed"),Purple,56.f), MakeMesh(TEXT("SM_Air"),Orange,42.f),
+        MakeMesh(TEXT("SM_TinyAir"),TinyOrange,26.f), MakeMesh(TEXT("SM_HeavyAir"),LargeOrange,68.f),
+        MakeMesh(TEXT("SM_Infector"),Purple,68.f)
     };
     for (auto* Mesh : {Palette.Normal,Palette.Small,Palette.Large,Palette.Boss,
-                       Palette.Fixed,Palette.Air,Palette.TinyAir,Palette.HeavyAir})
+                       Palette.Fixed,Palette.Air,Palette.TinyAir,Palette.HeavyAir,Palette.Infector})
         if (!Mesh || !Save(Mesh)) return 1;
 
     auto* BP = Blueprint(TEXT("InitCave"));

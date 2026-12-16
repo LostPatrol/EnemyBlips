@@ -26,6 +26,8 @@ void CacheSymbol(UEdGraph* G, FPin Exec, FPin Class, const FPalette& P)
     Rule(P.Large,{TEXT("Boss_HeavySpawn")});
     Rule(P.Boss,{TEXT("Spider_Tank_Boss"),TEXT("Spider_Boss_"),TEXT("Dreadnought"),TEXT("ENE_Caretaker"),
                  TEXT("WalkingPlagueheart"),TEXT("HydraWeed_Core"),TEXT("InfectedMule")});
+    Rule(P.Infector,{TEXT("/ShootingPlant/ENE_ShootingPlant.ENE_ShootingPlant_C"),
+                     TEXT("/BarrageInfector/ENE_BarrageInfector.ENE_BarrageInfector_C")});
     Rule(P.Fixed,{TEXT("CaveLeech"),TEXT("ShootingPlant"),TEXT("BarrageInfector"),TEXT("Spitball"),
                   TEXT("StabberVine"),TEXT("TentaclePlant"),TEXT("TentacleNode"),TEXT("PitJaw"),
                   TEXT("Turret"),TEXT("SniperTower"),TEXT("SpiderSpawner"),TEXT("BreedingNexus"),
