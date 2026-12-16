@@ -1,0 +1,67 @@
+// Resolve once per pawn class. More specific rules precede family matches.
+// A missing rule always falls back to the ordinary red contact.
+void CacheSymbol(UEdGraph* G, FPin Exec, FPin Class, const FPalette& P)
+{
+    auto* Soft = Call(G, UKismetSystemLibrary::StaticClass(), TEXT("Conv_ClassToSoftClassReference"));
+    Wire(Class,Soft,TEXT("Class"));
+    auto* Path = Call(G, UKismetSystemLibrary::StaticClass(), TEXT("Conv_SoftClassReferenceToString"));
+    Wire(Out(Soft),Path,TEXT("SoftClassReference"));
+    auto* Next = Store(G,Exec,TEXT("EnemyPath"),Out(Path));
+    auto Add = [&](FPin Start, UStaticMesh* Icon) {
+        auto* Append = ArrayCall(G,TEXT("Array_Add"),TEXT("Symbols"),Start);
+        Pin(Append,TEXT("NewItem"))->DefaultObject = Icon;
+    };
+    auto Rule = [&](UStaticMesh* Icon, std::initializer_list<const TCHAR*> Fragments) {
+        for (const TCHAR* Fragment : Fragments) {
+            auto* Match = Call(G,UKismetStringLibrary::StaticClass(),TEXT("Contains"));
+            Wire(Read(G,TEXT("EnemyPath")),Match,TEXT("SearchIn"));
+            Pin(Match,TEXT("Substring"))->DefaultValue = Fragment;
+            auto* Test = Branch(G,Next,Out(Match));
+            Add(Then(Test),Icon);
+            Next = Else(Test);
+        }
+    };
+    Rule(P.TinyAir,{TEXT("Shredder"),TEXT("Scrab"),TEXT("Jelly_Spawn"),TEXT("Jelly_Swarmer"),TEXT("Jellyfish/"),TEXT("Spider_Drone")});
+    Rule(P.HeavyAir,{TEXT("JellyBreeder"),TEXT("Jelly_Breeder"),TEXT("PlagueBreeder"),TEXT("NaedocyteBreeder")});
+    Rule(P.Large,{TEXT("Boss_HeavySpawn")});
+    Rule(P.Boss,{TEXT("Spider_Tank_Boss"),TEXT("Spider_Boss_"),TEXT("Dreadnought"),TEXT("ENE_Caretaker"),
+                 TEXT("WalkingPlagueheart"),TEXT("HydraWeed_Core"),TEXT("InfectedMule")});
+    Rule(P.Fixed,{TEXT("CaveLeech"),TEXT("ShootingPlant"),TEXT("BarrageInfector"),TEXT("Spitball"),
+                  TEXT("StabberVine"),TEXT("TentaclePlant"),TEXT("TentacleNode"),TEXT("PitJaw"),
+                  TEXT("Turret"),TEXT("SniperTower"),TEXT("SpiderSpawner"),TEXT("BreedingNexus"),
+                  TEXT("HydraWeed"),TEXT("TerminatorTentacle"),TEXT("Repulsion"),TEXT("InsectSwarm_Spawner")});
+    Rule(P.HeavyAir,{TEXT("Terminator"),TEXT("Nemesis")});
+    Rule(P.Air,{TEXT("FlyingBug"),TEXT("Mactera"),TEXT("Bomber"),TEXT("Grabber"),TEXT("PatrolBot"),
+                TEXT("FlyingRock"),TEXT("FlyingSmartRock"),TEXT("Prospector"),TEXT("FlyingDrone"),TEXT("CaveAngel")});
+    Rule(P.Small,{TEXT("Swarmer"),TEXT("Parasite"),TEXT("Larva"),TEXT("Spiderling"),TEXT("Spider_Spawn"),TEXT("EboniteSmall")});
+    Rule(P.Large,{TEXT("Spider_Tank"),TEXT("ShieldTank"),TEXT("ExploderTank"),TEXT("Spider_Charger"),
+                  TEXT("Spider_Stalker"),TEXT("Spider_Stinger"),TEXT("Spider_Shooter_Queen"),TEXT("Woodlouse"),TEXT("Shark"),TEXT("Oppressor"),TEXT("Praetorian"),TEXT("BulkDetonator")});
+    Add(Next,P.Normal);
+}
+
+// Keep the pulse in world scale. Reset recycled boss slots before reusing them.
+void Style(UEdGraph* G, FPin Exec, FPin Blip, FPin Index, const FPalette& P)
+{
+    auto* IconId = At(G,TEXT("IconIds"),Index);
+    auto* Resolved = Store(G,Exec,TEXT("Drawing"),At(G,TEXT("Symbols"),IconId));
+    auto* Icon = Read(G,TEXT("Drawing"));
+    auto* Seq = Sequence(G,Then(Branch(G,Resolved,Valid(G,Icon))));
+    auto* Current = Read(G,TEXT("StaticMesh"),UStaticMeshComponent::StaticClass(),Blip);
+    auto* Same = Branch(G,Seq->GetThenPinGivenIndex(0),Math(G,TEXT("EqualEqual_ObjectObject"),Current,Icon));
+    auto* Change = Call(G,UStaticMeshComponent::StaticClass(),TEXT("SetStaticMesh"),Else(Same),Blip);
+    Wire(Icon,Change,TEXT("NewMesh"));
+    auto* Reset = Call(G,USceneComponent::StaticClass(),TEXT("SetWorldScale3D"),Then(Change),Blip);
+    Pin(Reset,TEXT("NewScale"))->DefaultValue = TEXT("1,1,1");
+    auto* IsBoss = Call(G,UKismetMathLibrary::StaticClass(),TEXT("EqualEqual_ObjectObject"));
+    Wire(Icon,IsBoss,TEXT("A"));
+    Pin(IsBoss,TEXT("B"))->DefaultObject = P.Boss;
+    auto* Pulse = Branch(G,Seq->GetThenPinGivenIndex(1),Out(IsBoss));
+    auto* Clock = Out(Call(G,UGameplayStatics::StaticClass(),TEXT("GetTimeSeconds")));
+    auto* Sin = Call(G,UKismetMathLibrary::StaticClass(),TEXT("Sin"));
+    Wire(Math(G,TEXT("Multiply_FloatFloat"),Clock,nullptr,TEXT("5.235988")),Sin,TEXT("A"));
+    auto* Size = Math(G,TEXT("Add_FloatFloat"),Math(G,TEXT("Multiply_FloatFloat"),Out(Sin),nullptr,TEXT("0.22")),nullptr,TEXT("1.0"));
+    auto* Vec = Call(G,UKismetMathLibrary::StaticClass(),TEXT("MakeVector"));
+    for (auto Axis : {TEXT("X"),TEXT("Y"),TEXT("Z")}) Wire(Size,Vec,Axis);
+    auto* Scale = Call(G,USceneComponent::StaticClass(),TEXT("SetWorldScale3D"),Then(Pulse),Blip);
+    Wire(Out(Vec),Scale,TEXT("NewScale"));
+}

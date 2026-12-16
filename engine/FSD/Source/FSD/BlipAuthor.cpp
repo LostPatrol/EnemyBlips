@@ -8,7 +8,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "StockScanner.h"
-#include "Components/SplineComponent.h"
+#include "Kismet/KismetStringLibrary.h"
 #include "K2Node_Event.h"
 #include "K2Node_CustomEvent.h"
 #include "K2Node_CallArrayFunction.h"
@@ -54,20 +54,20 @@ bool Save(UObject* Asset)
 }
 
 // Match the scanner's BaseColor capture.
-UMaterial* MakeMaterial(const TCHAR* Name)
+UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint)
 {
     auto* Material = NewObject<UMaterial>(MakePackage(Name), Name, RF_Public | RF_Standalone);
     Material->TwoSided = true;
     auto* Color = NewObject<UMaterialExpressionConstant3Vector>(Material);
     Material->Expressions.Add(Color);
     Material->SetShadingModel(MSM_DefaultLit);
-    Color->Constant = FLinearColor(1.0f, 0.005f, 0.005f);
+    Color->Constant = Tint;
     Material->BaseColor.Expression = Color;
     Material->PostEditChange();
     return Material;
 }
 
-UStaticMesh* MakeMesh(const TCHAR* Name, UMaterial* Material)
+UStaticMesh* MakeMesh(const TCHAR* Name, UMaterial* Material, float Radius)
 {
     auto* Asset = NewObject<UStaticMesh>(MakePackage(Name), Name, RF_Public | RF_Standalone);
     FMeshDescription Mesh;
@@ -82,7 +82,7 @@ UStaticMesh* MakeMesh(const TCHAR* Name, UMaterial* Material)
     TArray<FVertexID> V;
     auto Vertex = [&](FVector P) {
         auto Id = Mesh.CreateVertex();
-        Positions[Id] = P * 42.f;
+        Positions[Id] = P * Radius;
         V.Add(Id);
     };
     Vertex(FVector::UpVector);
@@ -150,18 +150,39 @@ void AddBlip(UEdGraph* G, FPin Exec, UStaticMesh* Mesh)
 }
 
 
+struct FPalette
+{
+    UStaticMesh *Normal, *Small, *Large, *Boss, *Fixed, *Air, *TinyAir, *HeavyAir;
+};
+
 #include "Draw.inl"
 }
 
 int32 UBlipAuthorCommandlet::Main(const FString&)
 {
-    auto* Red = MakeMaterial(TEXT("M_Red"));
-    auto* Mesh = MakeMesh(TEXT("SM_Blip"),Red);
-    if (!Mesh || !Save(Red) || !Save(Mesh)) return 1;
+    auto* Red = MakeMaterial(TEXT("M_Red"), FLinearColor(1.f,.005f,.005f));
+    auto* Orange = MakeMaterial(TEXT("M_Orange"), FLinearColor(1.f,.28f,.003f));
+    auto* Purple = MakeMaterial(TEXT("M_Purple"), FLinearColor(.46f,.025f,1.f));
+    if (!Save(Red) || !Save(Orange) || !Save(Purple)) return 1;
+    FPalette Palette {
+        MakeMesh(TEXT("SM_Blip"),Red,42.f), MakeMesh(TEXT("SM_Small"),Red,26.f),
+        MakeMesh(TEXT("SM_Large"),Red,57.f), MakeMesh(TEXT("SM_Boss"),Red,86.f),
+        MakeMesh(TEXT("SM_Fixed"),Purple,68.f), MakeMesh(TEXT("SM_Air"),Orange,42.f),
+        MakeMesh(TEXT("SM_TinyAir"),Orange,26.f), MakeMesh(TEXT("SM_HeavyAir"),Orange,68.f)
+    };
+    for (auto* Mesh : {Palette.Normal,Palette.Small,Palette.Large,Palette.Boss,
+                       Palette.Fixed,Palette.Air,Palette.TinyAir,Palette.HeavyAir})
+        if (!Mesh || !Save(Mesh)) return 1;
+
     auto* BP = Blueprint(TEXT("InitCave"));
     using K = UEdGraphSchema_K2;
     Field(BP, TEXT("Pool"), K::PC_Object, UTerrainScannerStaticMesh::StaticClass(), true);
     Field(BP, TEXT("Targets"), K::PC_Object, AFSDPawn::StaticClass(), true);
+    Field(BP, TEXT("Kinds"), K::PC_Class, AActor::StaticClass(), true);
+    Field(BP, TEXT("Symbols"), K::PC_Object, UStaticMesh::StaticClass(), true);
+    Field(BP, TEXT("IconIds"), K::PC_Int, nullptr, true);
+    Field(BP, TEXT("Drawing"), K::PC_Object, UStaticMesh::StaticClass());
+    Field(BP, TEXT("EnemyPath"), K::PC_String);
     Field(BP, TEXT("Scanner"), K::PC_Object, ATerrainScannerItem::StaticClass());
     Field(BP, TEXT("NextScan"), K::PC_Float);
     Field(BP, TEXT("Active"), K::PC_Int);
@@ -172,7 +193,7 @@ int32 UBlipAuthorCommandlet::Main(const FString&)
     FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
     auto* G = BP->UbergraphPages[0];
     Timer(G, BeginPlay(G), TEXT("Refresh"), TEXT("0.02"));
-    Refresh(G, Mesh);
+    Refresh(G, Palette);
     FKismetEditorUtilities::CompileBlueprint(BP);
     return BP->Status != BS_Error && Save(BP) ? 0 : 1;
 }

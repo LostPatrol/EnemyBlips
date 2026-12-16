@@ -50,10 +50,14 @@ FPin At(UEdGraph* G, const TCHAR* Key, FPin Index)
     return Pin(Get, TEXT("Item"));
 }
 
-void Collect(UEdGraph* G, FPin Exec)
+UK2Node_ExecutionSequence* Sequence(UEdGraph* G, FPin Exec);
+#include "Style.inl"
+
+void Collect(UEdGraph* G, FPin Exec, const FPalette& P)
 {
     auto* Clear = ArrayCall(G, TEXT("Array_Clear"), TEXT("Targets"), Exec);
-    auto* Find = Call(G, UGameplayStatics::StaticClass(), TEXT("GetAllActorsOfClass"), Then(Clear));
+    auto* ClearIcons = ArrayCall(G,TEXT("Array_Clear"),TEXT("IconIds"),Then(Clear));
+    auto* Find = Call(G, UGameplayStatics::StaticClass(), TEXT("GetAllActorsOfClass"), Then(ClearIcons));
     ClassPin(Find, TEXT("ActorClass"), AFSDPawn::StaticClass());
     auto* Loop = Each(G, Then(Find), Pin(Find, TEXT("OutActors")));
     auto* Pawn = Cast(G, Pin(Loop, TEXT("Array Element")), AFSDPawn::StaticClass());
@@ -62,7 +66,16 @@ void Collect(UEdGraph* G, FPin Exec)
     auto* Health = Out(Call(G, AFSDPawn::StaticClass(), TEXT("GetHealthComponent"), nullptr, Pawn));
     auto* HasHealth = Branch(G, Then(Hostile), Valid(G,Health));
     auto* Alive = Branch(G, Then(HasHealth), Out(Call(G,UHealthComponentBase::StaticClass(),TEXT("IsAlive"),nullptr,Health)));
-    ArrayCall(G,TEXT("Array_Add"),TEXT("Targets"),Then(Alive),Pawn);
+    auto* Added = ArrayCall(G,TEXT("Array_Add"),TEXT("Targets"),Then(Alive),Pawn);
+    auto* Class = Call(G,UGameplayStatics::StaticClass(),TEXT("GetObjectClass"));
+    Wire(Pawn,Class,TEXT("Object"));
+    auto* Kind = ArrayCall(G,TEXT("Array_AddUnique"),TEXT("Kinds"),Then(Added),Out(Class));
+    auto* Seq = Sequence(G,Then(Kind));
+    auto* New = Branch(G,Seq->GetThenPinGivenIndex(0),Math(G,TEXT("GreaterEqual_IntInt"),Out(Kind),Length(G,TEXT("Symbols"))));
+    CacheSymbol(G,Then(New),Out(Class),P);
+    // Array_AddUnique returns INDEX_NONE for an existing class on this build.
+    auto* Lookup = ArrayCall(G,TEXT("Array_Find"),TEXT("Kinds"),nullptr,Out(Class));
+    ArrayCall(G,TEXT("Array_Add"),TEXT("IconIds"),Seq->GetThenPinGivenIndex(1),Out(Lookup));
 }
 
 FPin Constant(UEdGraph* G, const TCHAR* Value)
@@ -115,17 +128,17 @@ void Standby(UEdGraph* G, FPin Exec, UStaticMesh* Mesh)
     Store(G,Start,TEXT("NextScan"),Out(Call(G,UKismetSystemLibrary::StaticClass(),TEXT("MakeLiteralFloat"))));
 }
 
-void Refresh(UEdGraph* G, UStaticMesh* Mesh)
+void Refresh(UEdGraph* G, const FPalette& Palette)
 {
     auto* Open = MapOpen(G, EventPin(G,TEXT("Refresh")));
-    Standby(G,Else(Open),Mesh);
+    Standby(G,Else(Open),Palette.Normal);
     auto* Seq = Sequence(G,Then(Open));
     auto* Clock = Out(Call(G, UGameplayStatics::StaticClass(), TEXT("GetTimeSeconds")));
     auto* Due = Branch(G,Seq->GetThenPinGivenIndex(0),Math(G,TEXT("GreaterEqual_FloatFloat"),Clock,Read(G,TEXT("NextScan"))));
-    Collect(G, Store(G,Then(Due),TEXT("NextScan"),Math(G,TEXT("Add_FloatFloat"),Clock,nullptr,TEXT("0.18"))));
+    Collect(G, Store(G,Then(Due),TEXT("NextScan"),Math(G,TEXT("Add_FloatFloat"),Clock,nullptr,TEXT("0.18"))),Palette);
 
     auto* Count = Length(G,TEXT("Targets"));
-    auto* Ready = GrowPool(G,Seq->GetThenPinGivenIndex(1),Count,TEXT("48"),Mesh);
+    auto* Ready = GrowPool(G,Seq->GetThenPinGivenIndex(1),Count,TEXT("48"),Palette.Normal);
     auto* End = Math(G,TEXT("Min"),Count,Length(G,TEXT("Pool")));
     auto* Trim = Range(G,Ready,End,Read(G,TEXT("Active")));
     Visible(G,Pin(Trim,TEXT("LoopBody")),At(G,TEXT("Pool"),Pin(Trim,TEXT("Index"))),false);
@@ -141,7 +154,9 @@ void Refresh(UEdGraph* G, UStaticMesh* Mesh)
     auto* Live = Branch(G,Pin(Loop,TEXT("LoopBody")),Valid(G,Target));
     auto* Place = Call(G,USceneComponent::StaticClass(),TEXT("K2_SetWorldLocation"),Then(Live),Blip);
     Wire(Out(Call(G,AActor::StaticClass(),TEXT("K2_GetActorLocation"),nullptr,Target)),Place,TEXT("NewLocation"));
-    Visible(G,Then(Place),Blip,true);
+    auto* Draw = Sequence(G,Then(Place));
+    Style(G,Draw->GetThenPinGivenIndex(0),Blip,Index,Palette);
+    Visible(G,Draw->GetThenPinGivenIndex(1),Blip,true);
     Visible(G,Else(Live),Blip,false);
     auto* Done = Branch(G,Pin(Loop,TEXT("Completed")),Math(G,TEXT("GreaterEqual_IntInt"),Stop,End));
     Store(G,Then(Done),TEXT("Cursor"),Constant(G,TEXT("0")));
