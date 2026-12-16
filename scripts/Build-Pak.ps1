@@ -61,6 +61,6 @@ $output = Join-Path $dist 'EnemyBlips_P.pak'
 Copy-Item -LiteralPath $pak -Destination $output -Force
 Get-FileHash -LiteralPath $output -Algorithm SHA256
 
-$zip = Join-Path $dist 'EnemyBlips-0.2.0.zip'
+$zip = Join-Path $dist 'EnemyBlips-0.2.1.zip'
 Compress-Archive -LiteralPath $output -DestinationPath $zip -Force
 Get-FileHash -LiteralPath $zip -Algorithm SHA256

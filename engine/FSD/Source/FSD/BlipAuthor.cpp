@@ -146,7 +146,8 @@ void AddBlip(UEdGraph* G, FPin Exec, UStaticMesh* Mesh)
     Wire(Item, Finish, TEXT("Component"));
     Pin(Finish, TEXT("bManualAttachment"))->DefaultValue = TEXT("true");
     Wire(Out(Call(G, UKismetMathLibrary::StaticClass(), TEXT("MakeTransform"))), Finish, TEXT("RelativeTransform"));
-    ArrayCall(G, TEXT("Array_Add"), TEXT("Pool"), Then(Finish), Item);
+    auto* Added = ArrayCall(G, TEXT("Array_Add"), TEXT("Pool"), Then(Finish), Item);
+    ArrayCall(G, TEXT("Array_Add"), TEXT("Bound"), Then(Added));
 }
 
 
@@ -180,7 +181,11 @@ int32 UBlipAuthorCommandlet::Main(const FString&)
     Field(BP, TEXT("Targets"), K::PC_Object, AFSDPawn::StaticClass(), true);
     Field(BP, TEXT("Kinds"), K::PC_Class, AActor::StaticClass(), true);
     Field(BP, TEXT("Symbols"), K::PC_Object, UStaticMesh::StaticClass(), true);
-    Field(BP, TEXT("IconIds"), K::PC_Int, nullptr, true);
+    Field(BP, TEXT("Candidates"), K::PC_Object, AActor::StaticClass(), true);
+    Field(BP, TEXT("Pending"), K::PC_Object, AFSDPawn::StaticClass(), true);
+    Field(BP, TEXT("Bound"), K::PC_Object, AFSDPawn::StaticClass(), true);
+    Field(BP, TEXT("Offset"), K::PC_Int);
+    Field(BP, TEXT("LastRefresh"), K::PC_Float);
     Field(BP, TEXT("Drawing"), K::PC_Object, UStaticMesh::StaticClass());
     Field(BP, TEXT("EnemyPath"), K::PC_String);
     Field(BP, TEXT("Scanner"), K::PC_Object, ATerrainScannerItem::StaticClass());

@@ -53,31 +53,6 @@ FPin At(UEdGraph* G, const TCHAR* Key, FPin Index)
 UK2Node_ExecutionSequence* Sequence(UEdGraph* G, FPin Exec);
 #include "Style.inl"
 
-void Collect(UEdGraph* G, FPin Exec, const FPalette& P)
-{
-    auto* Clear = ArrayCall(G, TEXT("Array_Clear"), TEXT("Targets"), Exec);
-    auto* ClearIcons = ArrayCall(G,TEXT("Array_Clear"),TEXT("IconIds"),Then(Clear));
-    auto* Find = Call(G, UGameplayStatics::StaticClass(), TEXT("GetAllActorsOfClass"), Then(ClearIcons));
-    ClassPin(Find, TEXT("ActorClass"), AFSDPawn::StaticClass());
-    auto* Loop = Each(G, Then(Find), Pin(Find, TEXT("OutActors")));
-    auto* Pawn = Cast(G, Pin(Loop, TEXT("Array Element")), AFSDPawn::StaticClass());
-    auto* Attitude = Out(Call(G, AFSDPawn::StaticClass(), TEXT("GetAttitude"), nullptr, Pawn));
-    auto* Hostile = Branch(G, Pin(Loop,TEXT("LoopBody")), Math(G,TEXT("EqualEqual_ByteByte"),Attitude,nullptr,TEXT("2")));
-    auto* Health = Out(Call(G, AFSDPawn::StaticClass(), TEXT("GetHealthComponent"), nullptr, Pawn));
-    auto* HasHealth = Branch(G, Then(Hostile), Valid(G,Health));
-    auto* Alive = Branch(G, Then(HasHealth), Out(Call(G,UHealthComponentBase::StaticClass(),TEXT("IsAlive"),nullptr,Health)));
-    auto* Added = ArrayCall(G,TEXT("Array_Add"),TEXT("Targets"),Then(Alive),Pawn);
-    auto* Class = Call(G,UGameplayStatics::StaticClass(),TEXT("GetObjectClass"));
-    Wire(Pawn,Class,TEXT("Object"));
-    auto* Kind = ArrayCall(G,TEXT("Array_AddUnique"),TEXT("Kinds"),Then(Added),Out(Class));
-    auto* Seq = Sequence(G,Then(Kind));
-    auto* New = Branch(G,Seq->GetThenPinGivenIndex(0),Math(G,TEXT("GreaterEqual_IntInt"),Out(Kind),Length(G,TEXT("Symbols"))));
-    CacheSymbol(G,Then(New),Out(Class),P);
-    // Array_AddUnique returns INDEX_NONE for an existing class on this build.
-    auto* Lookup = ArrayCall(G,TEXT("Array_Find"),TEXT("Kinds"),nullptr,Out(Class));
-    ArrayCall(G,TEXT("Array_Add"),TEXT("IconIds"),Seq->GetThenPinGivenIndex(1),Out(Lookup));
-}
-
 FPin Constant(UEdGraph* G, const TCHAR* Value)
 {
     auto* Literal = Call(G, UKismetSystemLibrary::StaticClass(), TEXT("MakeLiteralInt"));
@@ -91,6 +66,40 @@ UK2Node_ExecutionSequence* Sequence(UEdGraph* G, FPin Exec)
     Seq->AllocateDefaultPins();
     Wire(Exec,Seq,TEXT("execute"));
     return Seq;
+}
+
+// Filter a snapshot in slices. Only publish complete lists to the position loop.
+void Collect(UEdGraph* G, FPin Exec, FPin Clock)
+{
+    auto* Seq = Sequence(G,Exec);
+    auto* Offset = Read(G,TEXT("Offset"));
+    auto* Idle = Branch(G,Seq->GetThenPinGivenIndex(0),Math(G,TEXT("EqualEqual_IntInt"),Offset,nullptr,TEXT("0")));
+    auto* Due = Branch(G,Then(Idle),Math(G,TEXT("GreaterEqual_FloatFloat"),Clock,Read(G,TEXT("NextScan"))));
+    auto* Schedule = Store(G,Then(Due),TEXT("NextScan"),Math(G,TEXT("Add_FloatFloat"),Clock,nullptr,TEXT("0.18")));
+    auto* Find = Call(G,UGameplayStatics::StaticClass(),TEXT("GetAllActorsOfClass"),Schedule);
+    ClassPin(Find,TEXT("ActorClass"),AFSDPawn::StaticClass());
+    auto* Snapshot = Store(G,Then(Find),TEXT("Candidates"),Pin(Find,TEXT("OutActors")));
+    auto* Clear = ArrayCall(G,TEXT("Array_Clear"),TEXT("Pending"),Snapshot);
+    auto* Empty = Branch(G,Then(Clear),Math(G,TEXT("EqualEqual_IntInt"),Length(G,TEXT("Candidates")),nullptr,TEXT("0")));
+    ArrayCall(G,TEXT("Array_Clear"),TEXT("Targets"),Then(Empty));
+
+    auto* Count = Length(G,TEXT("Candidates"));
+    auto* Work = Branch(G,Seq->GetThenPinGivenIndex(1),Math(G,TEXT("Greater_IntInt"),Count,nullptr,TEXT("0")));
+    auto* End = Math(G,TEXT("Min"),Count,Math(G,TEXT("Add_IntInt"),Offset,nullptr,TEXT("256")));
+    auto* Loop = Range(G,Then(Work),Offset,End);
+    auto* Pawn = Cast(G,At(G,TEXT("Candidates"),Pin(Loop,TEXT("Index"))),AFSDPawn::StaticClass());
+    auto* Exists = Branch(G,Pin(Loop,TEXT("LoopBody")),Valid(G,Pawn));
+    auto* Attitude = Out(Call(G,AFSDPawn::StaticClass(),TEXT("GetAttitude"),nullptr,Pawn));
+    auto* Hostile = Branch(G,Then(Exists),Math(G,TEXT("EqualEqual_ByteByte"),Attitude,nullptr,TEXT("2")));
+    auto* Health = Out(Call(G,AFSDPawn::StaticClass(),TEXT("GetHealthComponent"),nullptr,Pawn));
+    auto* HasHealth = Branch(G,Then(Hostile),Valid(G,Health));
+    auto* Alive = Branch(G,Then(HasHealth),Out(Call(G,UHealthComponentBase::StaticClass(),TEXT("IsAlive"),nullptr,Health)));
+    ArrayCall(G,TEXT("Array_Add"),TEXT("Pending"),Then(Alive),Pawn);
+    auto* Done = Branch(G,Pin(Loop,TEXT("Completed")),Math(G,TEXT("GreaterEqual_IntInt"),End,Count));
+    Store(G,Else(Done),TEXT("Offset"),End);
+    auto* Publish = Store(G,Then(Done),TEXT("Targets"),Read(G,TEXT("Pending")));
+    auto* Reset = ArrayCall(G,TEXT("Array_Clear"),TEXT("Candidates"),Publish);
+    Store(G,Then(Reset),TEXT("Offset"),Constant(G,TEXT("0")));
 }
 
 // Bound new component registrations per slice, including on a cold open.
@@ -121,8 +130,11 @@ void Standby(UEdGraph* G, FPin Exec, UStaticMesh* Mesh)
     auto* Hide = Range(G,Available,From,Read(G,TEXT("Active")));
     Visible(G,Pin(Hide,TEXT("LoopBody")),At(G,TEXT("Pool"),Pin(Hide,TEXT("Index"))),false);
     auto* Reduced = Store(G,Pin(Hide,TEXT("Completed")),TEXT("Active"),From);
-    auto* WasOpen = Branch(G,Reduced,Math(G,TEXT("Greater_IntInt"),Length(G,TEXT("Targets")),nullptr,TEXT("0")));
-    auto* Reset = ArrayCall(G,TEXT("Array_Clear"),TEXT("Targets"),Then(WasOpen));
+    auto* WasOpen = Branch(G,Reduced,Math(G,TEXT("Greater_FloatFloat"),Read(G,TEXT("NextScan")),nullptr,TEXT("0")));
+    auto* Discard = ArrayCall(G,TEXT("Array_Clear"),TEXT("Candidates"),Then(WasOpen));
+    auto* Drop = ArrayCall(G,TEXT("Array_Clear"),TEXT("Pending"),Then(Discard));
+    auto* Idle = Store(G,Then(Drop),TEXT("Offset"),Constant(G,TEXT("0")));
+    auto* Reset = ArrayCall(G,TEXT("Array_Clear"),TEXT("Targets"),Idle);
     auto* Zero = Constant(G,TEXT("0"));
     auto* Start = Store(G,Then(Reset),TEXT("Cursor"),Zero);
     Store(G,Start,TEXT("NextScan"),Out(Call(G,UKismetSystemLibrary::StaticClass(),TEXT("MakeLiteralFloat"))));
@@ -130,12 +142,13 @@ void Standby(UEdGraph* G, FPin Exec, UStaticMesh* Mesh)
 
 void Refresh(UEdGraph* G, const FPalette& Palette)
 {
-    auto* Open = MapOpen(G, EventPin(G,TEXT("Refresh")));
+    // A looping timer can fire several times in one long game frame.
+    auto* Clock = Out(Call(G,UGameplayStatics::StaticClass(),TEXT("GetTimeSeconds")));
+    auto* Fresh = Branch(G,EventPin(G,TEXT("Refresh")),Math(G,TEXT("Greater_FloatFloat"),Clock,Read(G,TEXT("LastRefresh"))));
+    auto* Open = MapOpen(G,Store(G,Then(Fresh),TEXT("LastRefresh"),Clock));
     Standby(G,Else(Open),Palette.Normal);
     auto* Seq = Sequence(G,Then(Open));
-    auto* Clock = Out(Call(G, UGameplayStatics::StaticClass(), TEXT("GetTimeSeconds")));
-    auto* Due = Branch(G,Seq->GetThenPinGivenIndex(0),Math(G,TEXT("GreaterEqual_FloatFloat"),Clock,Read(G,TEXT("NextScan"))));
-    Collect(G, Store(G,Then(Due),TEXT("NextScan"),Math(G,TEXT("Add_FloatFloat"),Clock,nullptr,TEXT("0.18"))),Palette);
+    Collect(G,Seq->GetThenPinGivenIndex(0),Clock);
 
     auto* Count = Length(G,TEXT("Targets"));
     auto* Ready = GrowPool(G,Seq->GetThenPinGivenIndex(1),Count,TEXT("48"),Palette.Normal);
@@ -144,7 +157,7 @@ void Refresh(UEdGraph* G, const FPalette& Palette)
     Visible(G,Pin(Trim,TEXT("LoopBody")),At(G,TEXT("Pool"),Pin(Trim,TEXT("Index"))),false);
     auto* Saved = Store(G,Pin(Trim,TEXT("Completed")),TEXT("Active"),End);
 
-    // Keep full 3D coordinates. Advance through 192 slots per timer firing.
+    // Keep full 3D coordinates. Advance through 192 slots per game frame.
     auto* Cursor = Read(G,TEXT("Cursor"));
     auto* Stop = Math(G,TEXT("Min"),End,Math(G,TEXT("Add_IntInt"),Cursor,nullptr,TEXT("192")));
     auto* Loop = Range(G,Saved,Cursor,Stop);
@@ -155,7 +168,7 @@ void Refresh(UEdGraph* G, const FPalette& Palette)
     auto* Place = Call(G,USceneComponent::StaticClass(),TEXT("K2_SetWorldLocation"),Then(Live),Blip);
     Wire(Out(Call(G,AActor::StaticClass(),TEXT("K2_GetActorLocation"),nullptr,Target)),Place,TEXT("NewLocation"));
     auto* Draw = Sequence(G,Then(Place));
-    Style(G,Draw->GetThenPinGivenIndex(0),Blip,Index,Palette);
+    Style(G,Draw->GetThenPinGivenIndex(0),Blip,Index,Target,Palette);
     Visible(G,Draw->GetThenPinGivenIndex(1),Blip,true);
     Visible(G,Else(Live),Blip,false);
     auto* Done = Branch(G,Pin(Loop,TEXT("Completed")),Math(G,TEXT("GreaterEqual_IntInt"),Stop,End));

@@ -40,20 +40,32 @@ void CacheSymbol(UEdGraph* G, FPin Exec, FPin Class, const FPalette& P)
 }
 
 // Keep the pulse in world scale. Reset recycled boss slots before reusing them.
-void Style(UEdGraph* G, FPin Exec, FPin Blip, FPin Index, const FPalette& P)
+void Style(UEdGraph* G, FPin Exec, FPin Blip, FPin Index, FPin Target, const FPalette& P)
 {
-    auto* IconId = At(G,TEXT("IconIds"),Index);
-    auto* Resolved = Store(G,Exec,TEXT("Drawing"),At(G,TEXT("Symbols"),IconId));
+    // Slots only need classification on reassignment. Pulse independently.
+    auto* Seq = Sequence(G,Exec);
+    auto* Old = At(G,TEXT("Bound"),Index);
+    auto* Reused = Branch(G,Seq->GetThenPinGivenIndex(0),Math(G,TEXT("EqualEqual_ObjectObject"),Old,Target));
+    auto* Bind = ArrayCall(G,TEXT("Array_Set"),TEXT("Bound"),Else(Reused));
+    Wire(Index,Bind,TEXT("Index"));
+    Wire(Target,Bind,TEXT("Item"));
+    auto* Class = Call(G,UGameplayStatics::StaticClass(),TEXT("GetObjectClass"));
+    Wire(Target,Class,TEXT("Object"));
+    auto* Kind = ArrayCall(G,TEXT("Array_AddUnique"),TEXT("Kinds"),Then(Bind),Out(Class));
+    auto* Resolve = Sequence(G,Then(Kind));
+    auto* New = Branch(G,Resolve->GetThenPinGivenIndex(0),Math(G,TEXT("GreaterEqual_IntInt"),Out(Kind),Length(G,TEXT("Symbols"))));
+    CacheSymbol(G,Then(New),Out(Class),P);
+    auto* Id = Out(ArrayCall(G,TEXT("Array_Find"),TEXT("Kinds"),nullptr,Out(Class)));
+    auto* Resolved = Store(G,Resolve->GetThenPinGivenIndex(1),TEXT("Drawing"),At(G,TEXT("Symbols"),Id));
     auto* Icon = Read(G,TEXT("Drawing"));
-    auto* Seq = Sequence(G,Then(Branch(G,Resolved,Valid(G,Icon))));
     auto* Current = Read(G,TEXT("StaticMesh"),UStaticMeshComponent::StaticClass(),Blip);
-    auto* Same = Branch(G,Seq->GetThenPinGivenIndex(0),Math(G,TEXT("EqualEqual_ObjectObject"),Current,Icon));
+    auto* Same = Branch(G,Resolved,Math(G,TEXT("EqualEqual_ObjectObject"),Current,Icon));
     auto* Change = Call(G,UStaticMeshComponent::StaticClass(),TEXT("SetStaticMesh"),Else(Same),Blip);
     Wire(Icon,Change,TEXT("NewMesh"));
     auto* Reset = Call(G,USceneComponent::StaticClass(),TEXT("SetWorldScale3D"),Then(Change),Blip);
     Pin(Reset,TEXT("NewScale"))->DefaultValue = TEXT("1,1,1");
     auto* IsBoss = Call(G,UKismetMathLibrary::StaticClass(),TEXT("EqualEqual_ObjectObject"));
-    Wire(Icon,IsBoss,TEXT("A"));
+    Wire(Current,IsBoss,TEXT("A"));
     Pin(IsBoss,TEXT("B"))->DefaultObject = P.Boss;
     auto* Pulse = Branch(G,Seq->GetThenPinGivenIndex(1),Out(IsBoss));
     auto* Clock = Out(Call(G,UGameplayStatics::StaticClass(),TEXT("GetTimeSeconds")));
