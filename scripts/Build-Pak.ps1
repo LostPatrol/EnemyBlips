@@ -37,7 +37,7 @@ if (Select-String -LiteralPath "$run/cook.log" -Pattern 'Failed to compile Mater
 }
 $cooked = Join-Path $run 'Cooked/FSD'
 $response = Join-Path $run 'pak-response.txt'
-$owned = 'InitCave','M_Treasure','M_Survey','SM_Loot','SM_Gold','SM_Hoarder','SM_Prospector','M_Boss','M_TinyRed','M_TinyOrange','SM_Infector','SM_Ceiling','M_Red','SM_Blip','M_Orange','M_Purple','M_LargeRed','M_LargeOrange','SM_Small','SM_Large','SM_Boss','SM_Fixed','SM_Air','SM_TinyAir','SM_HeavyAir'
+$owned = 'InitCave','SM_Hive','SM_Swarm','M_Treasure','M_Hoarder','M_Survey','SM_Loot','SM_Gold','SM_Hoarder','SM_Prospector','M_Boss','M_TinyRed','M_TinyOrange','SM_Infector','SM_Ceiling','M_Red','SM_Blip','M_Orange','M_Purple','M_LargeRed','M_LargeOrange','SM_Small','SM_Large','SM_Boss','SM_Fixed','SM_Air','SM_TinyAir','SM_HeavyAir'
 $files = @(Get-ChildItem -LiteralPath "$cooked/Content/EnemyBlips" -File | Where-Object BaseName -in $owned | Sort-Object Name)
 if (@($files | Where-Object Extension -eq '.uasset').Count -ne $owned.Count) { throw 'Missing a cooked scanner blip package.' }
 if (Get-ChildItem -LiteralPath "$cooked/Content" -Filter 'ShaderArchive-FSD-*.ushaderbytecode' -File) {
@@ -50,8 +50,8 @@ $pak = Join-Path $run 'EnemyBlips_P.pak'
 Invoke-Stage $unrealPak 'pack' @($pak,"-Create=$response",'-abslog=NUL')
 Invoke-Stage $unrealPak 'verify' @($pak,'-Verify','-abslog=NUL')
 Invoke-Stage $unrealPak 'list' @($pak,'-List','-abslog=NUL')
-if (!(Select-String -LiteralPath "$run/verify.log" -SimpleMatch 'healthy, 50 files checked' -Quiet)) {
-    throw 'Expected exactly twenty-five cooked asset pairs.'
+if (!(Select-String -LiteralPath "$run/verify.log" -SimpleMatch 'healthy, 56 files checked' -Quiet)) {
+    throw 'Expected exactly twenty-eight cooked asset pairs.'
 }
 $listing = Get-Content "$run/list.log" -Raw
 if (!$listing.Contains('Mount point ../../../FSD/Content/EnemyBlips/')) { throw 'Incorrect mount point.' }
@@ -64,6 +64,6 @@ $output = Join-Path $dist 'EnemyBlips_P.pak'
 Copy-Item -LiteralPath $pak -Destination $output -Force
 Get-FileHash -LiteralPath $output -Algorithm SHA256
 
-$zip = Join-Path $dist 'EnemyBlips-0.6.0.zip'
+$zip = Join-Path $dist 'EnemyBlips-0.7.1.zip'
 Compress-Archive -LiteralPath $output -DestinationPath $zip -Force
 Get-FileHash -LiteralPath $zip -Algorithm SHA256

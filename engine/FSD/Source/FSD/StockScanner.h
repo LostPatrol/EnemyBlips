@@ -20,6 +20,8 @@ class AFSDPawn : public APawn
     GENERATED_BODY()
 public:
     UFUNCTION(BlueprintPure)
+    bool IsElite() const { return false; }
+    UFUNCTION(BlueprintPure)
     uint8 GetAttitude() const { return 0; }
     UFUNCTION(BlueprintPure)
     UHealthComponentBase* GetHealthComponent() const { return nullptr; }

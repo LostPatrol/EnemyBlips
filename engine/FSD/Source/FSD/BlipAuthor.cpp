@@ -36,6 +36,7 @@
 #include "Materials/MaterialExpressionScreenPosition.h"
 #include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionTime.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
 #include "Misc/PackageName.h"
 #include "Modules/ModuleManager.h"
 #include "StaticMeshAttributes.h"
@@ -64,7 +65,7 @@ bool Save(UObject* Asset)
 enum class EContact { Tiny, Regular, Large, Boss, Facet };
 
 // Match the scanner's BaseColor capture.
-UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, EContact Style = EContact::Large)
+UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, EContact Style = EContact::Large, bool AllowElite = true)
 {
     auto* Material = NewObject<UMaterial>(MakePackage(Name), Name, RF_Public | RF_Standalone);
     Material->TwoSided = true;
@@ -88,8 +89,36 @@ UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, EContact Style = E
             Pin.Input.Connect(0, Expression);
         };
         Input(TEXT("TintRGB"), Color);
-        Input(TEXT("SurfaceWS"), NewObject<UMaterialExpressionWorldPosition>(Material));
-        Input(TEXT("CenterWS"), NewObject<UMaterialExpression>(Material, FindObjectChecked<UClass>(nullptr, TEXT("/Script/Engine.MaterialExpressionObjectPositionWS"))));
+        auto* Surface = NewObject<UMaterialExpressionWorldPosition>(Material);
+        auto* Center = NewObject<UMaterialExpression>(Material, FindObjectChecked<UClass>(nullptr, TEXT("/Script/Engine.MaterialExpressionObjectPositionWS")));
+        auto* Elite = NewObject<UMaterialExpressionScalarParameter>(Material);
+        Elite->ParameterName = TEXT("Elite");
+        Elite->bUseCustomPrimitiveData = AllowElite;
+        Elite->DefaultValue = 0.f;
+        Elite->PrimitiveDataIndex = 0;
+        Input(TEXT("EliteFlag"),Elite);
+        Input(TEXT("SurfaceWS"),Surface);
+        Input(TEXT("CenterWS"),Center);
+        // Pulse in the vertex shader, preserving the existing Boss scale and ring.
+        if (AllowElite && Style != EContact::Boss) {
+            auto* Breath = NewObject<UMaterialExpressionCustom>(Material);
+            auto* Time = NewObject<UMaterialExpressionTime>(Material);
+            Material->Expressions.Add(Breath);
+            Material->Expressions.Add(Time);
+            Breath->OutputType = CMOT_Float3;
+            Breath->Inputs.Reset();
+            auto Bind = [&](const TCHAR* Label, UMaterialExpression* Expression) {
+                auto& Param = Breath->Inputs.AddDefaulted_GetRef();
+                Param.InputName = Label;
+                Param.Input.Connect(0,Expression);
+            };
+            Bind(TEXT("SurfaceWS"),Surface);
+            Bind(TEXT("CenterWS"),Center);
+            Bind(TEXT("EliteFlag"),Elite);
+            Bind(TEXT("Seconds"),Time);
+            Breath->Code = TEXT("return (SurfaceWS-CenterWS)*EliteFlag*(0.10+0.09*sin(Seconds*4.18879));");
+            Material->WorldPositionOffset.Expression = Breath;
+        }
         Input(TEXT("ToEye"), NewObject<UMaterialExpressionCameraVectorWS>(Material));
         Input(TEXT("MapUV"),NewObject<UMaterialExpression>(Material,
             FindObjectChecked<UClass>(nullptr,TEXT("/Script/Engine.MaterialExpressionScreenPosition"))));
@@ -115,6 +144,11 @@ UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, EContact Style = E
                 }
             )");
         }
+        // Preserve the original hue in the center and whiten the outer rim.
+        Shade->Code += TEXT(R"(
+            float facing = abs(dot(normalize(delta),ToEye));
+            float white = EliteFlag * (1 - smoothstep(0.44,0.72,facing));
+        )");
         if (Style == EContact::Facet) {
             // Screen derivatives give a constant normal per face without shared vertex normals.
             Shade->Code += TEXT(R"(
@@ -122,10 +156,11 @@ UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, EContact Style = E
                 n *= dot(n,ToEye) < 0 ? -1 : 1;
                 float lit = saturate(0.5 + dot(n,float3(-0.24,-0.30,0.32)));
                 float edge = 1 - saturate(dot(n,ToEye));
-                return float4(saturate(TintRGB*(0.42+0.75*lit)+0.12*edge*edge),mask);
+                float3 facet = saturate(TintRGB*(0.42+0.75*lit)+0.12*edge*edge);
+                return float4(lerp(facet,float3(1,1,1),white),mask);
             )");
         } else if (Style == EContact::Tiny) {
-            Shade->Code += TEXT("return float4(TintRGB,mask);");
+            Shade->Code += TEXT("return float4(lerp(TintRGB,float3(1,1,1),white),mask);");
         } else {
             Shade->Code += TEXT(R"(
                 float3 n = normalize(delta);
@@ -136,7 +171,7 @@ UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, EContact Style = E
             )");
             if (Style == EContact::Regular)
                 Shade->Code += TEXT("rgb = lerp(TintRGB,rgb,0.38);");
-            Shade->Code += TEXT("return float4(saturate(rgb),mask);");
+            Shade->Code += TEXT("return float4(lerp(saturate(rgb),float3(1,1,1),white),mask);");
         }
         auto* Alpha = NewObject<UMaterialExpressionComponentMask>(Material);
         Alpha->Input.Connect(0,Shade);
@@ -280,13 +315,14 @@ void AddBlip(UEdGraph* G, FPin Exec, UStaticMesh* Mesh)
     Pin(Finish, TEXT("bManualAttachment"))->DefaultValue = TEXT("true");
     Wire(Out(Call(G, UKismetMathLibrary::StaticClass(), TEXT("MakeTransform"))), Finish, TEXT("RelativeTransform"));
     auto* Added = ArrayCall(G, TEXT("Array_Add"), TEXT("Pool"), Then(Finish), Item);
-    ArrayCall(G, TEXT("Array_Add"), TEXT("Bound"), Then(Added));
+    auto* Bound = ArrayCall(G, TEXT("Array_Add"), TEXT("Bound"), Then(Added));
+    ArrayCall(G,TEXT("Array_Add"),TEXT("EliteFlags"),Then(Bound));
 }
 
 
 struct FPalette
 {
-    UStaticMesh *Normal, *Small, *Large, *Boss, *Fixed, *Air, *TinyAir, *HeavyAir, *Infector, *Ceiling, *Loot, *Gold, *Hoarder, *Prospector;
+    UStaticMesh *Normal, *Small, *Large, *Boss, *Fixed, *Air, *TinyAir, *HeavyAir, *Infector, *Ceiling, *Loot, *Gold, *Hoarder, *Prospector, *Hive, *Swarm;
 };
 
 #include "Draw.inl"
@@ -304,9 +340,11 @@ int32 UBlipAuthorCommandlet::Main(const FString&)
     auto* LargeOrange = MakeMaterial(TEXT("M_LargeOrange"),Amber,EContact::Facet);
     auto* Boss = MakeMaterial(TEXT("M_Boss"),Crimson,EContact::Boss);
     const FLinearColor Yellow(1.f,.84f,.012f);
-    auto* Treasure = MakeMaterial(TEXT("M_Treasure"),Yellow,EContact::Regular);
+    // Only the two Loot Bug meshes ignore the elite signal. Hoarders remain eligible.
+    auto* Hoarder = MakeMaterial(TEXT("M_Hoarder"),Yellow,EContact::Regular);
+    auto* Treasure = MakeMaterial(TEXT("M_Treasure"),Yellow,EContact::Regular,false);
     auto* Survey = MakeMaterial(TEXT("M_Survey"),Yellow,EContact::Facet);
-    for (auto* M : {Treasure,Survey,Red,Orange,TinyRed,TinyOrange,Purple,LargeRed,LargeOrange,Boss})
+    for (auto* M : {Treasure,Hoarder,Survey,Red,Orange,TinyRed,TinyOrange,Purple,LargeRed,LargeOrange,Boss})
         if (!Save(M)) return 1;
     FPalette Palette {
         MakeMesh(TEXT("SM_Blip"),Red,42.f), MakeMesh(TEXT("SM_Small"),TinyRed,26.f),
@@ -316,12 +354,14 @@ int32 UBlipAuthorCommandlet::Main(const FString&)
         MakeMesh(TEXT("SM_Infector"),Purple,68.f,EShape::Pyramid),
         MakeMesh(TEXT("SM_Ceiling"),Purple,56.f,EShape::Inverted),
         MakeMesh(TEXT("SM_Loot"),Treasure,26.f), MakeMesh(TEXT("SM_Gold"),Treasure,57.f),
-        MakeMesh(TEXT("SM_Hoarder"),Treasure,63.f),
-        MakeMesh(TEXT("SM_Prospector"),Survey,56.f,EShape::Diamond)
+        MakeMesh(TEXT("SM_Hoarder"),Hoarder,63.f),
+        MakeMesh(TEXT("SM_Prospector"),Survey,56.f,EShape::Diamond),
+        MakeMesh(TEXT("SM_Hive"),Purple,56.f,EShape::Pyramid),
+        MakeMesh(TEXT("SM_Swarm"),Orange,42.f,EShape::Diamond)
     };
     for (auto* Mesh : {Palette.Normal,Palette.Small,Palette.Large,Palette.Boss,
                        Palette.Fixed,Palette.Air,Palette.TinyAir,Palette.HeavyAir,Palette.Infector,Palette.Ceiling,
-                       Palette.Loot,Palette.Gold,Palette.Hoarder,Palette.Prospector})
+                       Palette.Loot,Palette.Gold,Palette.Hoarder,Palette.Prospector,Palette.Hive,Palette.Swarm})
         if (!Mesh || !Save(Mesh)) return 1;
 
     auto* BP = Blueprint(TEXT("InitCave"));
@@ -333,6 +373,7 @@ int32 UBlipAuthorCommandlet::Main(const FString&)
     Field(BP, TEXT("Candidates"), K::PC_Object, AActor::StaticClass(), true);
     Field(BP, TEXT("Pending"), K::PC_Object, AFSDPawn::StaticClass(), true);
     Field(BP, TEXT("Bound"), K::PC_Object, AFSDPawn::StaticClass(), true);
+    Field(BP, TEXT("EliteFlags"), K::PC_Boolean, nullptr, true);
     Field(BP, TEXT("ShowLoot"), K::PC_Boolean);
     Field(BP, TEXT("LootHeld"), K::PC_Boolean);
     Field(BP, TEXT("Offset"), K::PC_Int);
