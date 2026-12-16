@@ -1,0 +1,178 @@
+// Author the blip geometry, material, and Blueprint used by the runtime.
+#include "BlipAuthor.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "EdGraphSchema_K2.h"
+#include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/StaticMesh.h"
+#include "GameFramework/Actor.h"
+#include "Kismet2/BlueprintEditorUtils.h"
+#include "Kismet2/KismetEditorUtilities.h"
+#include "StockScanner.h"
+#include "Components/SplineComponent.h"
+#include "K2Node_Event.h"
+#include "K2Node_CustomEvent.h"
+#include "K2Node_CallArrayFunction.h"
+#include "K2Node_CallFunction.h"
+#include "K2Node_DynamicCast.h"
+#include "K2Node_EnumEquality.h"
+#include "K2Node_IfThenElse.h"
+#include "K2Node_Self.h"
+#include "K2Node_ExecutionSequence.h"
+#include "K2Node_MacroInstance.h"
+#include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetArrayLibrary.h"
+#include "Kismet/KismetMathLibrary.h"
+#include "Kismet/KismetSystemLibrary.h"
+
+#include "K2Node_VariableGet.h"
+#include "K2Node_VariableSet.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Misc/PackageName.h"
+#include "Modules/ModuleManager.h"
+#include "StaticMeshAttributes.h"
+
+IMPLEMENT_PRIMARY_GAME_MODULE(FDefaultGameModuleImpl, FSD, "FSD");
+
+namespace
+{
+// This namespace is shared by the authoring and runtime asset lookup.
+constexpr TCHAR Root[] = TEXT("/Game/EnemyBlips/");
+// Create or reopen an owned package by its short asset name.
+UPackage* MakePackage(const TCHAR* Name)
+{
+    return CreatePackage(*(FString(Root) + Name));
+}
+
+// Save one asset with its runtime package identity.
+bool Save(UObject* Asset)
+{
+    FAssetRegistryModule::AssetCreated(Asset);
+    UPackage* Package = Asset->GetOutermost();
+    const FString Path = FPackageName::LongPackageNameToFilename(Package->GetName(), TEXT(".uasset"));
+    return UPackage::SavePackage(Package, Asset, RF_Public | RF_Standalone, *Path, GError);
+}
+
+// Match the scanner's BaseColor capture.
+UMaterial* MakeMaterial(const TCHAR* Name)
+{
+    auto* Material = NewObject<UMaterial>(MakePackage(Name), Name, RF_Public | RF_Standalone);
+    Material->TwoSided = true;
+    auto* Color = NewObject<UMaterialExpressionConstant3Vector>(Material);
+    Material->Expressions.Add(Color);
+    Material->SetShadingModel(MSM_DefaultLit);
+    Color->Constant = FLinearColor(1.0f, 0.005f, 0.005f);
+    Material->BaseColor.Expression = Color;
+    Material->PostEditChange();
+    return Material;
+}
+
+UStaticMesh* MakeMesh(const TCHAR* Name, UMaterial* Material)
+{
+    auto* Asset = NewObject<UStaticMesh>(MakePackage(Name), Name, RF_Public | RF_Standalone);
+    FMeshDescription Mesh;
+    FStaticMeshAttributes Attr(Mesh);
+    Attr.Register();
+    const FPolygonGroupID Group = Mesh.CreatePolygonGroup();
+    const FName Slot(TEXT("Blip"));
+    Attr.GetPolygonGroupMaterialSlotNames()[Group] = Slot;
+    Asset->GetStaticMaterials().Add(FStaticMaterial(Material, Slot, Slot));
+    // Two staggered rings and two poles. 32 triangles shared by all contacts.
+    auto Positions = Attr.GetVertexPositions();
+    TArray<FVertexID> V;
+    auto Vertex = [&](FVector P) {
+        auto Id = Mesh.CreateVertex();
+        Positions[Id] = P * 42.f;
+        V.Add(Id);
+    };
+    Vertex(FVector::UpVector);
+    Vertex(-FVector::UpVector);
+    for (int Ring = 0; Ring < 2; ++Ring)
+        for (int I = 0; I < 8; ++I) {
+            float Angle = (I + Ring * .5f) * PI / 4.f;
+            Vertex(FVector(.8944f * FMath::Cos(Angle), .8944f * FMath::Sin(Angle), Ring ? -.4472f : .4472f));
+        }
+    auto Face = [&](int A, int B, int C) {
+        const FVertexInstanceID P[] = {Mesh.CreateVertexInstance(V[A]), Mesh.CreateVertexInstance(V[B]), Mesh.CreateVertexInstance(V[C])};
+        Mesh.CreatePolygon(Group, MakeArrayView(P));
+    };
+    for (int I=2; I<10; ++I) {
+        int J = I == 9 ? 2 : I+1;
+        Face(0,I,J);
+        Face(1,J+8,I+8);
+        Face(I,I+8,J);
+        Face(J,I+8,J+8);
+    }
+    UStaticMesh::FBuildMeshDescriptionsParams Params;
+    Params.bBuildSimpleCollision = false;
+    const TArray<const FMeshDescription*> LodMeshes{&Mesh};
+    return Asset->BuildFromMeshDescriptions(LodMeshes, Params) ? Asset : nullptr;
+}
+
+#include "Graph.inl"
+
+// Register manually so the component stays independent of the actor root.
+UK2Node_CallFunction* Component(UEdGraph* G, FPin Exec, UClass* Class, bool Deferred)
+{
+    auto* Add = Call(G, AActor::StaticClass(), TEXT("AddComponentByClass"), Exec);
+    ClassPin(Add, TEXT("Class"), Class);
+    Pin(Add, TEXT("bManualAttachment"))->DefaultValue = TEXT("true");
+    Pin(Add, TEXT("bDeferredFinish"))->DefaultValue = Deferred ? TEXT("true") : TEXT("false");
+    Wire(Out(Call(G, UKismetMathLibrary::StaticClass(), TEXT("MakeTransform"))), Add, TEXT("RelativeTransform"));
+    return Add;
+}
+
+void AddBlip(UEdGraph* G, FPin Exec, UStaticMesh* Mesh)
+{
+    auto* Scanner = UTerrainScannerStaticMesh::StaticClass();
+    auto* Add = Component(G, Exec, Scanner, true);
+    auto* Item = Cast(G, Out(Add), Scanner);
+    auto* Made = Branch(G, Then(Add), Valid(G, Item));
+    auto* Started = Node<UK2Node_VariableSet>(G);
+    Started->VariableReference.SetExternalMember(TEXT("bVisibleAtBeginPlay"), Scanner);
+    Started->AllocateDefaultPins();
+    Wire(Then(Made), Started, TEXT("execute"));
+    Wire(Item, Started, TEXT("self"));
+    Pin(Started, TEXT("bVisibleAtBeginPlay"))->DefaultValue = TEXT("false");
+    auto* Set = Call(G, Scanner, TEXT("SetStaticMesh"), Then(Started), Item);
+    Pin(Set, TEXT("NewMesh"))->DefaultObject = Mesh;
+    auto* Collision = Call(G, Scanner, TEXT("SetCollisionEnabled"), Then(Set), Item);
+    Pin(Collision, TEXT("NewType"))->DefaultValue = TEXT("NoCollision");
+    auto* Shadow = Call(G, Scanner, TEXT("SetCastShadow"), Then(Collision), Item);
+    Pin(Shadow, TEXT("NewCastShadow"))->DefaultValue = TEXT("false");
+    auto* Capture = Call(G, Scanner, TEXT("SetVisibleInSceneCaptureOnly"), Then(Shadow), Item);
+    Pin(Capture, TEXT("bValue"))->DefaultValue = TEXT("true");
+    auto* Finish = Call(G, AActor::StaticClass(), TEXT("FinishAddComponent"), Then(Capture));
+    Wire(Item, Finish, TEXT("Component"));
+    Pin(Finish, TEXT("bManualAttachment"))->DefaultValue = TEXT("true");
+    Wire(Out(Call(G, UKismetMathLibrary::StaticClass(), TEXT("MakeTransform"))), Finish, TEXT("RelativeTransform"));
+    ArrayCall(G, TEXT("Array_Add"), TEXT("Pool"), Then(Finish), Item);
+}
+
+
+#include "Draw.inl"
+}
+
+int32 UBlipAuthorCommandlet::Main(const FString&)
+{
+    auto* Red = MakeMaterial(TEXT("M_Red"));
+    auto* Mesh = MakeMesh(TEXT("SM_Blip"),Red);
+    if (!Mesh || !Save(Red) || !Save(Mesh)) return 1;
+    auto* BP = Blueprint(TEXT("InitCave"));
+    using K = UEdGraphSchema_K2;
+    Field(BP, TEXT("Pool"), K::PC_Object, UTerrainScannerStaticMesh::StaticClass(), true);
+    Field(BP, TEXT("Targets"), K::PC_Object, AFSDPawn::StaticClass(), true);
+    Field(BP, TEXT("Scanner"), K::PC_Object, ATerrainScannerItem::StaticClass());
+    Field(BP, TEXT("NextScan"), K::PC_Float);
+    Field(BP, TEXT("Active"), K::PC_Int);
+    Field(BP, TEXT("Reserve"), K::PC_Int);
+    Field(BP, TEXT("Cursor"), K::PC_Int);
+    Field(BP, TEXT("NextWarm"), K::PC_Float);
+    Field(BP, TEXT("Limit"), K::PC_Int);
+    FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
+    auto* G = BP->UbergraphPages[0];
+    Timer(G, BeginPlay(G), TEXT("Refresh"), TEXT("0.02"));
+    Refresh(G, Mesh);
+    FKismetEditorUtilities::CompileBlueprint(BP);
+    return BP->Status != BS_Error && Save(BP) ? 0 : 1;
+}
