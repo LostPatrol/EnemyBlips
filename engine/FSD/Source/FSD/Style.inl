@@ -43,12 +43,12 @@ void CacheSymbol(UEdGraph* G, FPin Exec, FPin Class, const FPalette& P)
                   TEXT("StabberVine"),TEXT("TentaclePlant"),TEXT("TentacleNode"),TEXT("PitJaw"),
                   TEXT("Turret"),TEXT("SniperTower"),TEXT("SpiderSpawner"),TEXT("BreedingNexus"),
                   TEXT("HydraWeed"),TEXT("Repulsion")});
-    Rule(P.HeavyAir,{TEXT("Terminator"),TEXT("Nemesis")});
+    Rule(P.Boss,{TEXT("/ENE_Spider_Shooter_Queen."),TEXT("/ENE_Terminator."),TEXT("/ENE_Nemesis.")});
     Rule(P.Air,{TEXT("FlyingBug"),TEXT("Mactera"),TEXT("Bomber"),TEXT("Grabber"),TEXT("PatrolBot"),
                 TEXT("FlyingRock"),TEXT("FlyingSmartRock"),TEXT("FlyingDrone"),TEXT("CaveAngel")});
     Rule(P.Small,{TEXT("Swarmer"),TEXT("Parasite"),TEXT("Larva"),TEXT("Spiderling"),TEXT("Spider_Spawn"),TEXT("EboniteSmall")});
     Rule(P.Large,{TEXT("Spider_Tank"),TEXT("ShieldTank"),TEXT("Spider_Charger"),
-                  TEXT("Spider_Stalker"),TEXT("Spider_Stinger"),TEXT("Spider_Shooter_Queen"),TEXT("Woodlouse"),TEXT("Shark"),TEXT("Oppressor"),TEXT("Praetorian")});
+                  TEXT("Spider_Stalker"),TEXT("Spider_Stinger"),TEXT("Woodlouse"),TEXT("Shark"),TEXT("Oppressor"),TEXT("Praetorian")});
     Add(Next,P.Normal);
 }
 
