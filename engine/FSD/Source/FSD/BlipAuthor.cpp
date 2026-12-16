@@ -32,9 +32,7 @@
 
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialExpressionCameraVectorWS.h"
-#include "Kismet/KismetMaterialLibrary.h"
-#include "Materials/MaterialParameterCollection.h"
-#include "Materials/MaterialExpressionCollectionParameter.h"
+#include "Materials/MaterialExpressionScreenPosition.h"
 #include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionTime.h"
 #include "Misc/PackageName.h"
@@ -62,7 +60,6 @@ bool Save(UObject* Asset)
     return UPackage::SavePackage(Package, Asset, RF_Public | RF_Standalone, *Path, GError);
 }
 
-UMaterialParameterCollection* Observer;
 enum class EContact { Tiny, Regular, Large, Boss };
 
 // Match the scanner's BaseColor capture.
@@ -93,19 +90,13 @@ UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, EContact Style = E
         Input(TEXT("SurfaceWS"), NewObject<UMaterialExpressionWorldPosition>(Material));
         Input(TEXT("CenterWS"), NewObject<UMaterialExpression>(Material, FindObjectChecked<UClass>(nullptr, TEXT("/Script/Engine.MaterialExpressionObjectPositionWS"))));
         Input(TEXT("ToEye"), NewObject<UMaterialExpressionCameraVectorWS>(Material));
-        auto* Player = NewObject<UMaterialExpressionCollectionParameter>(Material,
-            FindObjectChecked<UClass>(nullptr,TEXT("/Script/Engine.MaterialExpressionCollectionParameter")));
-        Player->Collection = Observer;
-        Player->ParameterName = TEXT("ObserverPosition");
-        Player->ParameterId = Observer->GetParameterId(Player->ParameterName);
-        Input(TEXT("PlayerWS"),Player);
+        Input(TEXT("MapUV"),NewObject<UMaterialExpression>(Material,
+            FindObjectChecked<UClass>(nullptr,TEXT("/Script/Engine.MaterialExpressionScreenPosition"))));
 
-        // Cut only the foreground fragments projected on the player's footprint.
-        // The cross product gives the distance from the eye ray in world units.
+        // Both scanners center the local arrow in their square capture.
         Shade->Code = TEXT(R"(
-            float3 towardPlayer = PlayerWS.xyz - SurfaceWS;
-            float3 offset = cross(towardPlayer, ToEye);
-            float mask = (dot(towardPlayer, ToEye) < 40 && dot(offset,offset) < 30625) ? 0 : 1;
+            float2 offset = MapUV.xy - float2(0.5,0.5);
+            float mask = step(0.001444, dot(offset,offset));
             float3 delta = SurfaceWS - CenterWS;
         )");
         if (Style == EContact::Boss) {
@@ -130,13 +121,12 @@ UMaterial* MakeMaterial(const TCHAR* Name, FLinearColor Tint, EContact Style = E
                 float3 n = normalize(delta);
                 float rim = 1 - saturate(dot(n,ToEye));
                 float top = saturate(0.5 + n.z * 0.5);
-                float height = clamp((CenterWS.z - PlayerWS.z) / 1400, -1, 1);
                 float3 rgb = TintRGB * (0.29 + 0.54 * top * top + 1.05 * rim);
                 rgb += (0.14 * rim * rim + 0.075 * top * top * top);
             )");
             if (Style == EContact::Regular)
                 Shade->Code += TEXT("rgb = lerp(TintRGB,rgb,0.38);");
-            Shade->Code += TEXT("return float4(saturate(rgb*(1+0.14*height)),mask);");
+            Shade->Code += TEXT("return float4(saturate(rgb),mask);");
         }
         auto* Alpha = NewObject<UMaterialExpressionComponentMask>(Material);
         Alpha->Input.Connect(0,Shade);
@@ -265,12 +255,6 @@ struct FPalette
 
 int32 UBlipAuthorCommandlet::Main(const FString&)
 {
-    Observer = NewObject<UMaterialParameterCollection>(MakePackage(TEXT("MPC_Observer")),
-        TEXT("MPC_Observer"),RF_Public | RF_Standalone);
-    Observer->StateId = FGuid::NewGuid();
-    Observer->VectorParameters.AddDefaulted_GetRef().ParameterName = TEXT("ObserverPosition");
-    Observer->PostEditChange();
-    if (!Save(Observer)) return 1;
     FLinearColor Crimson(1.f,.002f,.002f), Amber(1.f,.28f,.003f);
     auto* Red = MakeMaterial(TEXT("M_Red"),Crimson,EContact::Regular);
     auto* Orange = MakeMaterial(TEXT("M_Orange"),Amber,EContact::Regular);

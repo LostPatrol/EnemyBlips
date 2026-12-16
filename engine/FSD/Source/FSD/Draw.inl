@@ -147,17 +147,7 @@ void Refresh(UEdGraph* G, const FPalette& Palette)
     auto* Fresh = Branch(G,EventPin(G,TEXT("Refresh")),Math(G,TEXT("Greater_FloatFloat"),Clock,Read(G,TEXT("LastRefresh"))));
     auto* Open = MapOpen(G,Store(G,Then(Fresh),TEXT("LastRefresh"),Clock));
     Standby(G,Else(Open),Palette.Normal);
-    // One local position update for every marker, independent of enemy count.
-    auto* Local = Out(Call(G, UGameplayStatics::StaticClass(), TEXT("GetPlayerPawn")));
-    auto* Location = Out(Call(G,AActor::StaticClass(),TEXT("K2_GetActorLocation"),nullptr,Local));
-    auto* Value = Call(G,UKismetMathLibrary::StaticClass(),TEXT("Conv_VectorToLinearColor"));
-    Wire(Location,Value,TEXT("InVec"));
-    auto* Update = Call(G,UKismetMaterialLibrary::StaticClass(),TEXT("SetVectorParameterValue"),
-        Then(Branch(G,Then(Open),Valid(G,Local))));
-    Pin(Update,TEXT("Collection"))->DefaultObject = Observer;
-    Pin(Update,TEXT("ParameterName"))->DefaultValue = TEXT("ObserverPosition");
-    Wire(Out(Value),Update,TEXT("ParameterValue"));
-    auto* Seq = Sequence(G,Then(Update));
+    auto* Seq = Sequence(G,Then(Open));
     Collect(G,Seq->GetThenPinGivenIndex(0),Clock);
 
     auto* Count = Length(G,TEXT("Targets"));
