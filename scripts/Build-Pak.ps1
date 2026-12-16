@@ -34,7 +34,7 @@ Invoke-Stage $editor 'cook' ($common + @('-run=Cook','-TargetPlatform=WindowsNoE
     "-OutputDir=$run/Cooked",'-NoDefaultMaps','-NoGameAlwaysCook','-unversioned',"-abslog=$run/cook-engine.log"))
 $cooked = Join-Path $run 'Cooked/FSD'
 $response = Join-Path $run 'pak-response.txt'
-$owned = 'InitCave','M_Red','SM_Blip','M_Orange','M_Purple','SM_Small','SM_Large','SM_Boss','SM_Fixed','SM_Air','SM_TinyAir','SM_HeavyAir'
+$owned = 'InitCave','M_Red','SM_Blip','M_Orange','M_Purple','M_LargeRed','M_LargeOrange','SM_Small','SM_Large','SM_Boss','SM_Fixed','SM_Air','SM_TinyAir','SM_HeavyAir'
 $files = @(Get-ChildItem -LiteralPath "$cooked/Content/EnemyBlips" -File | Where-Object BaseName -in $owned | Sort-Object Name)
 if (@($files | Where-Object Extension -eq '.uasset').Count -ne $owned.Count) { throw 'Missing a cooked scanner blip package.' }
 if (Get-ChildItem -LiteralPath "$cooked/Content" -Filter 'ShaderArchive-FSD-*.ushaderbytecode' -File) {
@@ -47,8 +47,8 @@ $pak = Join-Path $run 'EnemyBlips_P.pak'
 Invoke-Stage $unrealPak 'pack' @($pak,"-Create=$response",'-abslog=NUL')
 Invoke-Stage $unrealPak 'verify' @($pak,'-Verify','-abslog=NUL')
 Invoke-Stage $unrealPak 'list' @($pak,'-List','-abslog=NUL')
-if (!(Select-String -LiteralPath "$run/verify.log" -SimpleMatch 'healthy, 24 files checked' -Quiet)) {
-    throw 'Expected exactly twelve cooked asset pairs.'
+if (!(Select-String -LiteralPath "$run/verify.log" -SimpleMatch 'healthy, 28 files checked' -Quiet)) {
+    throw 'Expected exactly fourteen cooked asset pairs.'
 }
 $listing = Get-Content "$run/list.log" -Raw
 if (!$listing.Contains('Mount point ../../../FSD/Content/EnemyBlips/')) { throw 'Incorrect mount point.' }
@@ -61,6 +61,6 @@ $output = Join-Path $dist 'EnemyBlips_P.pak'
 Copy-Item -LiteralPath $pak -Destination $output -Force
 Get-FileHash -LiteralPath $output -Algorithm SHA256
 
-$zip = Join-Path $dist 'EnemyBlips-0.2.1.zip'
+$zip = Join-Path $dist 'EnemyBlips-0.3.0.zip'
 Compress-Archive -LiteralPath $output -DestinationPath $zip -Force
 Get-FileHash -LiteralPath $zip -Algorithm SHA256
