@@ -38,7 +38,9 @@
 
 用 MINT 加载 `EnemyBlips-0.8.0.zip`，重新进入任务。默认启用，无需额外按键、Mod Hub 或 UE4SS。请移除旧版，避免与其他敌人地图标记 Mod 重复显示。
 
-默认版使用原生跟随。可选的 `EnemyBlips-0.8.0-Adaptive.zip` 按帧时间分批刷新位置，虫群密集时移动会有跳步。两个版本只装一个。可查看[实机动图与性能对照](docs/motion-0.8.0/README.md)。
+支持房主或客机单独安装。想看标记的玩家各自安装，未安装的玩家沿用原有扫描仪。MK4c 可选。请勿同时加载其他版本。
+
+[普通五级实机动图](docs/release-0.8.0/Approach.gif) · [F+ 与 MK4c 实机动图](docs/release-0.8.0/Swarm.gif) · [性能与联机测试](docs/validation-0.8.0/README.md)
 
 ## 范围
 
@@ -48,6 +50,6 @@
 
 ## 构建
 
-Windows、UE 4.27.2、MSVC、PowerShell 7.4+。在本项目目录执行 `./scripts/Build-Pak.ps1`。加上 `-Adaptive` 可构建自适应版。输出位于 `dist/`。编辑器中的原版类声明仅用于生成蓝图。
+Windows、UE 4.27.2、MSVC、PowerShell 7.4+。在本项目目录执行 `./scripts/Build-Pak.ps1`。发行版采用原生跟随。`-Adaptive` 仅用于构建性能对照。输出位于 `dist/`。编辑器中的原版类声明仅用于生成蓝图。
 
 非官方玩家 Mod，与 Ghost Ship Games 无隶属关系。

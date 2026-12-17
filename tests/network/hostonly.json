@@ -1,0 +1,14 @@
+{
+  "clean": "Guest",
+  "install": {
+    "Host": {
+      "package": "../../dist/EnemyBlips-0.8.0.zip"
+    }
+  },
+  "project": "EnemyBlips",
+  "players": 2,
+  "mission": "Mining",
+  "script": "network.js",
+  "god": true,
+  "map": "../../../tools/DRGTestKit/maps/Mining-Crystal.json"
+}
