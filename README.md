@@ -36,11 +36,11 @@
 
 ## 安装
 
-用 MINT 加载 `EnemyBlips-0.8.0.zip`，重新进入任务。默认启用，无需额外按键、Mod Hub 或 UE4SS。请移除旧版，避免与其他敌人地图标记 Mod 重复显示。
+用 MINT 加载 `EnemyBlips-0.8.1.zip`，重新进入任务。默认启用，无需额外按键、Mod Hub 或 UE4SS。请移除旧版，避免与其他敌人地图标记 Mod 重复显示。
 
 支持房主或客机单独安装。想看标记的玩家各自安装，未安装的玩家沿用原有扫描仪。MK4c 可选。请勿同时加载其他版本。
 
-[普通五级实机动图](docs/release-0.8.0/Approach.gif) · [F+ 与 MK4c 实机动图](docs/release-0.8.0/Swarm.gif) · [性能与联机测试](docs/validation-0.8.0/README.md)
+[普通五级实机动图](docs/release-0.8.0/Approach.gif) · [F+ 与 MK4c 实机动图](docs/validation-0.8.1/Natural.gif) · [0.8.1 闪烁修复与性能测试](docs/validation-0.8.1/README.md) · [0.8.0 性能与联机测试](docs/validation-0.8.0/README.md)
 
 ## 范围
 
