@@ -1,0 +1,1 @@
+See enemies in explored caves on your Terrain Scanner. 打开地形扫描仪，查看已探索区域中的敌人。
