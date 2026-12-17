@@ -314,7 +314,11 @@ void AddBlip(UEdGraph* G, FPin Exec, UStaticMesh* Mesh)
     Wire(Item, Finish, TEXT("Component"));
     Pin(Finish, TEXT("bManualAttachment"))->DefaultValue = TEXT("true");
     Wire(Out(Call(G, UKismetMathLibrary::StaticClass(), TEXT("MakeTransform"))), Finish, TEXT("RelativeTransform"));
-    auto* Added = ArrayCall(G, TEXT("Array_Add"), TEXT("Pool"), Then(Finish), Item);
+    // Follow translation only. Surface orientation and pulse size belong to the scanner.
+    auto* Absolute = Call(G,USceneComponent::StaticClass(),TEXT("SetAbsolute"),Then(Finish),Item);
+    Pin(Absolute,TEXT("bNewAbsoluteRotation"))->DefaultValue = TEXT("true");
+    Pin(Absolute,TEXT("bNewAbsoluteScale"))->DefaultValue = TEXT("true");
+    auto* Added = ArrayCall(G, TEXT("Array_Add"), TEXT("Pool"), Then(Absolute), Item);
     auto* Bound = ArrayCall(G, TEXT("Array_Add"), TEXT("Bound"), Then(Added));
     ArrayCall(G,TEXT("Array_Add"),TEXT("EliteFlags"),Then(Bound));
 }
@@ -325,11 +329,14 @@ struct FPalette
     UStaticMesh *Normal, *Small, *Large, *Boss, *Fixed, *Air, *TinyAir, *HeavyAir, *Infector, *Ceiling, *Loot, *Gold, *Hoarder, *Prospector, *Hive, *Swarm;
 };
 
+// Author only the selected movement graph. Never switch modes in a player package.
+bool AdaptiveMode = false;
 #include "Draw.inl"
 }
 
-int32 UBlipAuthorCommandlet::Main(const FString&)
+int32 UBlipAuthorCommandlet::Main(const FString& Params)
 {
+    AdaptiveMode = FParse::Param(*Params,TEXT("Adaptive"));
     FLinearColor Crimson(1.f,.002f,.002f), Amber(1.f,.28f,.003f);
     auto* Red = MakeMaterial(TEXT("M_Red"),Crimson,EContact::Regular);
     auto* Orange = MakeMaterial(TEXT("M_Orange"),Amber,EContact::Facet);
@@ -349,14 +356,14 @@ int32 UBlipAuthorCommandlet::Main(const FString&)
     FPalette Palette {
         MakeMesh(TEXT("SM_Blip"),Red,42.f), MakeMesh(TEXT("SM_Small"),TinyRed,26.f),
         MakeMesh(TEXT("SM_Large"),LargeRed,57.f), MakeMesh(TEXT("SM_Boss"),Boss,86.f,EShape::Sphere,true),
-        MakeMesh(TEXT("SM_Fixed"),Purple,56.f,EShape::Pyramid), MakeMesh(TEXT("SM_Air"),Orange,42.f,EShape::Diamond),
+        MakeMesh(TEXT("SM_Fixed"),Purple,62.f,EShape::Pyramid), MakeMesh(TEXT("SM_Air"),Orange,42.f,EShape::Diamond),
         MakeMesh(TEXT("SM_TinyAir"),TinyOrange,26.f,EShape::Diamond), MakeMesh(TEXT("SM_HeavyAir"),LargeOrange,68.f,EShape::Diamond),
-        MakeMesh(TEXT("SM_Infector"),Purple,68.f,EShape::Pyramid),
-        MakeMesh(TEXT("SM_Ceiling"),Purple,56.f,EShape::Inverted),
+        MakeMesh(TEXT("SM_Infector"),Purple,88.f,EShape::Pyramid),
+        MakeMesh(TEXT("SM_Ceiling"),Purple,62.f,EShape::Inverted),
         MakeMesh(TEXT("SM_Loot"),Treasure,26.f), MakeMesh(TEXT("SM_Gold"),Treasure,57.f),
         MakeMesh(TEXT("SM_Hoarder"),Hoarder,63.f),
         MakeMesh(TEXT("SM_Prospector"),Survey,56.f,EShape::Diamond),
-        MakeMesh(TEXT("SM_Hive"),Purple,56.f,EShape::Pyramid),
+        MakeMesh(TEXT("SM_Hive"),Purple,62.f,EShape::Pyramid),
         MakeMesh(TEXT("SM_Swarm"),Orange,42.f,EShape::Diamond)
     };
     for (auto* Mesh : {Palette.Normal,Palette.Small,Palette.Large,Palette.Boss,
@@ -384,12 +391,13 @@ int32 UBlipAuthorCommandlet::Main(const FString&)
     Field(BP, TEXT("NextScan"), K::PC_Float);
     Field(BP, TEXT("Active"), K::PC_Int);
     Field(BP, TEXT("Reserve"), K::PC_Int);
+    if (AdaptiveMode) Field(BP, TEXT("FrameCost"), K::PC_Float);
     Field(BP, TEXT("Cursor"), K::PC_Int);
     Field(BP, TEXT("NextWarm"), K::PC_Float);
     Field(BP, TEXT("Limit"), K::PC_Int);
     FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
     auto* G = BP->UbergraphPages[0];
-    Timer(G, BeginPlay(G), TEXT("Refresh"), TEXT("0.02"));
+    Timer(G, BeginPlay(G), TEXT("Refresh"), TEXT("0.008"));
     Refresh(G, Palette);
     FKismetEditorUtilities::CompileBlueprint(BP);
     return BP->Status != BS_Error && Save(BP) ? 0 : 1;

@@ -1,6 +1,6 @@
 # Cook the owned blip assets and verify their standalone Pak.
 #Requires -Version 7.4
-param([string]$EngineRoot = (Join-Path $env:ProgramFiles 'Epic Games/UE_4.27'))
+param([string]$EngineRoot = (Join-Path $env:ProgramFiles 'Epic Games/UE_4.27'), [switch]$Adaptive)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -29,7 +29,8 @@ Get-Process -Name 'FSD*','UE4*','Unreal*','CrashReport*','ShaderCompileWorker','
     Select-Object Id,Name,StartTime,Path | ConvertTo-Json | Set-Content "$run/before.json"
 Write-Host "Blip asset evidence: $run"
 Invoke-Stage (Join-Path $engine 'Build/BatchFiles/Build.bat') 'build' @('FSDEditor','Win64','Development',"-Project=$project",'-WaitMutex')
-Invoke-Stage $editor 'author' ($common + @('-run=BlipAuthor',"-abslog=$run/author-engine.log"))
+$authorArgs = if ($Adaptive) { $common + '-Adaptive' } else { $common }
+Invoke-Stage $editor 'author' ($authorArgs + @('-run=BlipAuthor',"-abslog=$run/author-engine.log"))
 Invoke-Stage $editor 'cook' ($common + @('-run=Cook','-TargetPlatform=WindowsNoEditor',"-CookDir=$build/Content/EnemyBlips",
     "-OutputDir=$run/Cooked",'-NoDefaultMaps','-NoGameAlwaysCook','-unversioned',"-abslog=$run/cook-engine.log"))
 if (Select-String -LiteralPath "$run/cook.log" -Pattern 'Failed to compile Material|valid ShaderMap' -Quiet) {
@@ -64,6 +65,7 @@ $output = Join-Path $dist 'EnemyBlips_P.pak'
 Copy-Item -LiteralPath $pak -Destination $output -Force
 Get-FileHash -LiteralPath $output -Algorithm SHA256
 
-$zip = Join-Path $dist 'EnemyBlips-0.7.2.zip'
+$file = if ($Adaptive) { 'EnemyBlips-0.8.0-Adaptive.zip' } else { 'EnemyBlips-0.8.0.zip' }
+$zip = Join-Path $dist $file
 Compress-Archive -LiteralPath $output -DestinationPath $zip -Force
 Get-FileHash -LiteralPath $zip -Algorithm SHA256

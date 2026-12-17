@@ -17,6 +17,12 @@ UK2Node_IfThenElse* MapOpen(UEdGraph* G, FPin Exec)
 
 void Visible(UEdGraph* G, FPin Exec, FPin Blip, bool Show)
 {
+    if (!Show && !AdaptiveMode)
+    {
+        auto* Detach = Call(G,USceneComponent::StaticClass(),TEXT("K2_DetachFromComponent"),Exec,Blip);
+        Pin(Detach,TEXT("bCallModify"))->DefaultValue = TEXT("false");
+        Exec = Then(Detach);
+    }
     auto* Active = Branch(G, Exec, Read(G, TEXT("bVisibleOnScanner"), UTerrainScannerStaticMesh::StaticClass(), Blip));
     auto* Toggle = Call(G, UTerrainScannerStaticMesh::StaticClass(), TEXT("SetVisibleOnScanner"),
         Show ? Else(Active) : Then(Active), Blip);
@@ -140,6 +146,55 @@ void Standby(UEdGraph* G, FPin Exec, UStaticMesh* Mesh)
     Store(G,Start,TEXT("NextScan"),Out(Call(G,UKismetSystemLibrary::StaticClass(),TEXT("MakeLiteralFloat"))));
 }
 
+// Smooth the frame time before selecting a batch. Under load keep the old
+// 192-slot minimum so even the last item is visited within four passes at 768.
+FPin PositionBudget(UEdGraph* G, FPin& Exec)
+{
+    if (!AdaptiveMode) return Constant(G,TEXT("192"));
+    auto* Delta = Out(Call(G,UGameplayStatics::StaticClass(),TEXT("GetWorldDeltaSeconds")));
+    auto* Average = Call(G,UKismetMathLibrary::StaticClass(),TEXT("Lerp"));
+    Wire(Read(G,TEXT("FrameCost")),Average,TEXT("A"));
+    Wire(Delta,Average,TEXT("B"));
+    Pin(Average,TEXT("Alpha"))->DefaultValue = TEXT("0.08");
+    Exec = Store(G,Exec,TEXT("FrameCost"),Out(Average));
+    auto* Cost = Read(G,TEXT("FrameCost"));
+    auto* Medium = Call(G,UKismetMathLibrary::StaticClass(),TEXT("SelectInt"));
+    Pin(Medium,TEXT("A"))->DefaultValue = TEXT("288");
+    Pin(Medium,TEXT("B"))->DefaultValue = TEXT("384");
+    Wire(Math(G,TEXT("Greater_FloatFloat"),Cost,nullptr,TEXT("0.0167")),Medium,TEXT("bPickA"));
+    auto* Budget = Call(G,UKismetMathLibrary::StaticClass(),TEXT("SelectInt"));
+    Pin(Budget,TEXT("A"))->DefaultValue = TEXT("192");
+    Wire(Out(Medium),Budget,TEXT("B"));
+    auto* Slow = Math(G,TEXT("Greater_FloatFloat"),Cost,nullptr,TEXT("0.025"));
+    Wire(Slow,Budget,TEXT("bPickA"));
+    return Out(Budget);
+}
+
+// Snap the offset to zero but keep the scanner's own rotation and scale.
+// Rechecking the parent also handles reopened maps and replaced pawn roots.
+void Follow(UEdGraph* G, FPin Exec, FPin Blip, FPin Target)
+{
+    if (!AdaptiveMode)
+    {
+        auto* Parent = Out(Call(G,USceneComponent::StaticClass(),TEXT("GetAttachParent"),nullptr,Blip));
+        auto* TargetRoot = Out(Call(G,AActor::StaticClass(),TEXT("K2_GetRootComponent"),nullptr,Target));
+        auto* Same = Branch(G,Exec,Math(G,TEXT("EqualEqual_ObjectObject"),Parent,TargetRoot));
+        auto* Attach = Call(G,USceneComponent::StaticClass(),TEXT("K2_AttachToComponent"),Else(Same),Blip);
+        Wire(TargetRoot,Attach,TEXT("Parent"));
+        Pin(Attach,TEXT("LocationRule"))->DefaultValue = TEXT("SnapToTarget");
+        Pin(Attach,TEXT("RotationRule"))->DefaultValue = TEXT("KeepWorld");
+        Pin(Attach,TEXT("ScaleRule"))->DefaultValue = TEXT("KeepWorld");
+        Pin(Attach,TEXT("bWeldSimulatedBodies"))->DefaultValue = TEXT("false");
+        auto* Attached = Branch(G,Then(Attach),Out(Attach));
+        // A rejected attachment still gets a sampled position.
+        auto* Unlink = Call(G,USceneComponent::StaticClass(),TEXT("K2_DetachFromComponent"),Else(Attached),Blip);
+        Pin(Unlink,TEXT("bCallModify"))->DefaultValue = TEXT("false");
+        Exec = Then(Unlink);
+    }
+    auto* Place = Call(G,USceneComponent::StaticClass(),TEXT("K2_SetWorldLocation"),Exec,Blip);
+    Wire(Out(Call(G,AActor::StaticClass(),TEXT("K2_GetActorLocation"),nullptr,Target)),Place,TEXT("NewLocation"));
+}
+
 void Refresh(UEdGraph* G, const FPalette& Palette)
 {
     // A looping timer can fire several times in one long game frame.
@@ -165,17 +220,17 @@ void Refresh(UEdGraph* G, const FPalette& Palette)
     Visible(G,Pin(Trim,TEXT("LoopBody")),At(G,TEXT("Pool"),Pin(Trim,TEXT("Index"))),false);
     auto* Saved = Store(G,Pin(Trim,TEXT("Completed")),TEXT("Active"),End);
 
-    // Keep full 3D coordinates. Advance through 192 slots per game frame.
+    auto* Budget = PositionBudget(G,Saved);
     auto* Cursor = Read(G,TEXT("Cursor"));
-    auto* Stop = Math(G,TEXT("Min"),End,Math(G,TEXT("Add_IntInt"),Cursor,nullptr,TEXT("192")));
+    auto* Stop = Math(G,TEXT("Min"),End,Math(G,TEXT("Add_IntInt"),Cursor,Budget));
     auto* Loop = Range(G,Saved,Cursor,Stop);
     auto* Index = Pin(Loop,TEXT("Index"));
     auto* Blip = At(G,TEXT("Pool"),Index);
     auto* Target = At(G,TEXT("Targets"),Index);
     auto* Live = Branch(G,Pin(Loop,TEXT("LoopBody")),Valid(G,Target));
-    auto* Place = Call(G,USceneComponent::StaticClass(),TEXT("K2_SetWorldLocation"),Then(Live),Blip);
-    Wire(Out(Call(G,AActor::StaticClass(),TEXT("K2_GetActorLocation"),nullptr,Target)),Place,TEXT("NewLocation"));
-    auto* Draw = Sequence(G,Then(Place));
+    auto* Move = Sequence(G,Then(Live));
+    Follow(G,Move->GetThenPinGivenIndex(0),Blip,Target);
+    auto* Draw = Sequence(G,Move->GetThenPinGivenIndex(1));
     Style(G,Draw->GetThenPinGivenIndex(0),Blip,Index,Target,Palette);
     Visible(G,Draw->GetThenPinGivenIndex(1),Blip,true);
     Visible(G,Else(Live),Blip,false);
