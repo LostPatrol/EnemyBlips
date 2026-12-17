@@ -74,6 +74,57 @@ UK2Node_ExecutionSequence* Sequence(UEdGraph* G, FPin Exec)
     return Seq;
 }
 
+// A new snapshot may enumerate the same pawns in an entirely different order.
+// Keep components paired with their owners. Only the tail of the dense pool is free.
+FPin Reconcile(UEdGraph* G, FPin Exec)
+{
+    auto* Fresh = Read(G,TEXT("Incoming"));
+    auto* Clear = Call(G,UBlueprintSetLibrary::StaticClass(),TEXT("Set_Clear"),Exec);
+    Wire(Fresh,Clear,TEXT("TargetSet"));
+    auto* Load = Call(G,UBlueprintSetLibrary::StaticClass(),TEXT("Set_AddItems"),Then(Clear));
+    Wire(Fresh,Load,TEXT("TargetSet"));
+    Wire(Read(G,TEXT("Pending")),Load,TEXT("NewItems"));
+
+    // Walk backwards over the original length. A tail moved into a hole was
+    // already matched, so it must not be consumed from Incoming a second time.
+    auto* Saved = Store(G,Then(Load),TEXT("OldCount"),Length(G,TEXT("Targets")));
+    auto* Count = Read(G,TEXT("OldCount"));
+    auto* Loop = Range(G,Saved,Constant(G,TEXT("0")),Count);
+    auto* Last = Math(G,TEXT("Subtract_IntInt"),Count,nullptr,TEXT("1"));
+    auto* I = Math(G,TEXT("Subtract_IntInt"),Last,Pin(Loop,TEXT("Index")));
+    auto* Tail = Math(G,TEXT("Subtract_IntInt"),Length(G,TEXT("Targets")),nullptr,TEXT("1"));
+    auto* Match = Call(G,UBlueprintSetLibrary::StaticClass(),TEXT("Set_Remove"),Pin(Loop,TEXT("LoopBody")));
+    Wire(Fresh,Match,TEXT("TargetSet"));
+    Wire(At(G,TEXT("Targets"),I),Match,TEXT("Item"));
+    auto* Kept = Branch(G,Then(Match),Out(Match));
+    auto* Drop = Sequence(G,Else(Kept));
+    auto* HasSlot = Branch(G,Drop->GetThenPinGivenIndex(0),Math(G,TEXT("Less_IntInt"),I,Length(G,TEXT("Pool"))));
+    auto* Release = Sequence(G,Then(HasSlot));
+    Visible(G,Release->GetThenPinGivenIndex(0),At(G,TEXT("Pool"),I),false);
+    auto* Forget = ArrayCall(G,TEXT("Array_Set"),TEXT("Bound"),Release->GetThenPinGivenIndex(1));
+    Wire(I,Forget,TEXT("Index"));
+
+    auto Swap = [&](FPin Start, const TCHAR* Key) {
+        auto* Exchange = ArrayCall(G,TEXT("Array_Swap"),Key,Start);
+        Wire(I,Exchange,TEXT("FirstIndex"));
+        Wire(Tail,Exchange,TEXT("SecondIndex"));
+        return Then(Exchange);
+    };
+    // A cold open can have more targets than allocated slots.
+    auto* Allocated = Branch(G,Then(Forget),Math(G,TEXT("Less_IntInt"),Tail,Length(G,TEXT("Pool"))));
+    auto* Shift = Swap(Then(Allocated),TEXT("Pool"));
+    Shift = Swap(Shift,TEXT("Bound"));
+    Swap(Shift,TEXT("EliteFlags"));
+    auto* Remove = ArrayCall(G,TEXT("Array_Remove"),TEXT("Targets"),Swap(Drop->GetThenPinGivenIndex(1),TEXT("Targets")));
+    Wire(Tail,Remove,TEXT("IndexToRemove"));
+
+    auto* Newcomers = Call(G,UBlueprintSetLibrary::StaticClass(),TEXT("Set_ToArray"),Pin(Loop,TEXT("Completed")));
+    Wire(Fresh,Newcomers,TEXT("A"));
+    auto* Append = ArrayCall(G,TEXT("Array_Append"),TEXT("Targets"),Then(Newcomers));
+    Wire(Pin(Newcomers,TEXT("Result")),Append,TEXT("SourceArray"));
+    return Then(Append);
+}
+
 // Filter a snapshot in slices. Only publish complete lists to the position loop.
 void Collect(UEdGraph* G, FPin Exec, FPin Clock, const FPalette& Palette)
 {
@@ -103,7 +154,7 @@ void Collect(UEdGraph* G, FPin Exec, FPin Clock, const FPalette& Palette)
     ArrayCall(G,TEXT("Array_Add"),TEXT("Pending"),Then(Alive),Pawn);
     auto* Done = Branch(G,Pin(Loop,TEXT("Completed")),Math(G,TEXT("GreaterEqual_IntInt"),End,Count));
     Store(G,Else(Done),TEXT("Offset"),End);
-    auto* Publish = Store(G,Then(Done),TEXT("Targets"),Read(G,TEXT("Pending")));
+    auto* Publish = Reconcile(G,Then(Done));
     auto* Reset = ArrayCall(G,TEXT("Array_Clear"),TEXT("Candidates"),Publish);
     Store(G,Then(Reset),TEXT("Offset"),Constant(G,TEXT("0")));
 }

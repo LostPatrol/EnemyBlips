@@ -65,7 +65,7 @@ $output = Join-Path $dist 'EnemyBlips_P.pak'
 Copy-Item -LiteralPath $pak -Destination $output -Force
 Get-FileHash -LiteralPath $output -Algorithm SHA256
 
-$file = if ($Adaptive) { 'EnemyBlips-0.8.0-Adaptive.zip' } else { 'EnemyBlips-0.8.0.zip' }
+$file = if ($Adaptive) { 'EnemyBlips-0.8.1-Adaptive.zip' } else { 'EnemyBlips-0.8.1.zip' }
 $zip = Join-Path $dist $file
 Compress-Archive -LiteralPath $output -DestinationPath $zip -Force
 Get-FileHash -LiteralPath $zip -Algorithm SHA256

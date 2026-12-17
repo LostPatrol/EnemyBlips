@@ -22,6 +22,7 @@
 #include "K2Node_MacroInstance.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetArrayLibrary.h"
+#include "Kismet/BlueprintSetLibrary.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Kismet/KismetSystemLibrary.h"
 
@@ -379,6 +380,12 @@ int32 UBlipAuthorCommandlet::Main(const FString& Params)
     Field(BP, TEXT("Symbols"), K::PC_Object, UStaticMesh::StaticClass(), true);
     Field(BP, TEXT("Candidates"), K::PC_Object, AActor::StaticClass(), true);
     Field(BP, TEXT("Pending"), K::PC_Object, AFSDPawn::StaticClass(), true);
+    FEdGraphPinType Incoming;
+    Incoming.PinCategory = K::PC_Object;
+    Incoming.PinSubCategoryObject = AFSDPawn::StaticClass();
+    Incoming.ContainerType = EPinContainerType::Set;
+    check(FBlueprintEditorUtils::AddMemberVariable(BP, TEXT("Incoming"), Incoming));
+    Field(BP, TEXT("OldCount"), K::PC_Int);
     Field(BP, TEXT("Bound"), K::PC_Object, AFSDPawn::StaticClass(), true);
     Field(BP, TEXT("EliteFlags"), K::PC_Boolean, nullptr, true);
     Field(BP, TEXT("ShowLoot"), K::PC_Boolean);
