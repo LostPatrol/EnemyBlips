@@ -1,1 +1,1 @@
-See enemies in explored caves on your Terrain Scanner. 打开地形扫描仪，查看已探索区域中的敌人。
+Track enemies on the Terrain Scanner. 在地形扫描仪上追踪敌人。
